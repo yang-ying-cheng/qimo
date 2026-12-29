@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" contentScriptType="application/ecmascript" contentStyleType="text/css" height="146px" preserveAspectRatio="none" style="width:221px;height:146px;" version="1.1" viewBox="0 0 221 146" width="221px" zoomAndPan="magnify"><defs><filter height="300%" id="fzgfgf1jd8xir" width="300%" x="-1" y="-1"><feGaussianBlur result="blurOut" stdDeviation="2.0"/><feColorMatrix in="blurOut" result="blurOut2" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .4 0"/><feOffset dx="4.0" dy="4.0" in="blurOut2" result="blurOut3"/><feBlend in="SourceGraphic" in2="blurOut3" mode="normal"/></filter></defs><g><rect fill="#FEFECE" filter="url(#fzgfgf1jd8xir)" height="33.7988" style="stroke: #A80036; stroke-width: 1.5;" width="34" x="45.25" y="8"/><text fill="#000000" font-family="sans-serif" font-size="12" lengthAdjust="spacingAndGlyphs" textLength="20" x="52.25" y="21.2559">Car</text><line style="stroke: #A80036; stroke-width: 1.5;" x1="46.25" x2="78.25" y1="25.7988" y2="25.7988"/><rect fill="#FEFECE" filter="url(#fzgfgf1jd8xir)" height="33.7988" style="stroke: #A80036; stroke-width: 1.5;" width="36" x="169.25" y="8"/><text fill="#000000" font-family="sans-serif" font-size="12" lengthAdjust="spacingAndGlyphs" textLength="22" x="176.25" y="21.2559">Bus</text><line style="stroke: #A80036; stroke-width: 1.5;" x1="170.25" x2="204.25" y1="25.7988" y2="25.7988"/><rect fill="#FEFECE" filter="url(#fzgfgf1jd8xir)" height="33.7988" style="stroke: #A80036; stroke-width: 1.5;" width="35" x="6" y="102"/><text fill="#000000" font-family="sans-serif" font-size="12" lengthAdjust="spacingAndGlyphs" textLength="21" x="13" y="115.2559">Tire</text><line style="stroke: #A80036; stroke-width: 1.5;" x1="7" x2="40" y1="119.7988" y2="119.7988"/><rect fill="#FEFECE" filter="url(#fzgfgf1jd8xir)" height="33.7988" style="stroke: #A80036; stroke-width: 1.5;" width="53" x="76" y="102"/><text fill="#000000" font-family="sans-serif" font-size="12" lengthAdjust="spacingAndGlyphs" textLength="39" x="83" y="115.2559">Engine</text><line style="stroke: #A80036; stroke-width: 1.5;" x1="77" x2="128" y1="119.7988" y2="119.7988"/><rect fill="#FEFECE" filter="url(#fzgfgf1jd8xir)" height="33.7988" style="stroke: #A80036; stroke-width: 1.5;" width="46" x="164.25" y="102"/><text fill="#000000" font-family="sans-serif" font-size="12" lengthAdjust="spacingAndGlyphs" textLength="32" x="171.25" y="115.2559">Driver</text><line style="stroke: #A80036; stroke-width: 1.5;" x1="165.25" x2="209.25" y1="119.7988" y2="119.7988"/><!--link Car to Bus--><path d="M99.6817,25 C122.829,25 145.977,25 169.124,25 " fill="none" id="Car-Bus" style="stroke: #A80036; stroke-width: 1.0;"/><polygon fill="none" points="99.3399,32,79.3398,25,99.3398,18,99.3399,32" style="stroke: #A80036; stroke-width: 1.0;"/><!--link Car to Tire--><path d="M50.2975,54.1957 C43.6712,69.827 35.67,88.7016 30.0963,101.8498 " fill="none" id="Car-Tire" style="stroke: #A80036; stroke-width: 1.0;"/><polygon fill="#A80036" points="55.4567,42.0252,49.4322,45.9882,50.7732,53.0735,56.7977,49.1105,55.4567,42.0252" style="stroke: #A80036; stroke-width: 1.0;"/><!--link Car to Engine--><path d="M74.509,54.1957 C81.3052,69.827 89.5116,88.7016 95.2282,101.8498 " fill="none" id="Car-Engine" style="stroke: #A80036; stroke-width: 1.0;"/><polygon fill="#A80036" points="69.2175,42.0252,67.9416,49.1225,74.0022,53.03,75.2781,45.9327,69.2175,42.0252" style="stroke: #A80036; stroke-width: 1.0;"/><!--link Bus to Driver--><path d="M187.25,55.1374 C187.25,70.5796 187.25,88.9646 187.25,101.8498 " fill="none" id="Bus-Driver" style="stroke: #A80036; stroke-width: 1.0;"/><polygon fill="#FFFFFF" points="187.25,42.0252,183.25,48.0252,187.25,54.0252,191.25,48.0252,187.25,42.0252" style="stroke: #A80036; stroke-width: 1.0;"/><!--
+@startuml
+
+object Car
+object Bus
+object Tire
+object Engine
+object Driver
+
+Car <|- Bus
+Car *-down- Tire
+Car *-down- Engine
+Bus o-down- Driver
+
+@enduml
+
+PlantUML version 1.2018.00(Fri Jan 05 03:42:56 CST 2018)
+(GPL source distribution)
+Java Runtime: OpenJDK Runtime Environment
+JVM: OpenJDK 64-Bit Server VM
+Java Version: 1.8.0_161-b14
+Operating System: Linux
+OS Version: 3.10.0-327.22.2.el7.x86_64
+Default Encoding: UTF-8
+Language: en
+Country: US
+--></g></svg>

@@ -1,0 +1,75 @@
+use crate::store::{validate_tree, DbResult};
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
+
+// Lake serializes an image as a <card name="image" ...> with an
+// encodeURIComponent-encoded JSON payload. Limit scanning to image tags so a
+// pasted URL in prose or code does not require an image row.
+fn local_source(tag: &str) -> Option<&str> {
+    const ENCODED: &str = "%22src%22%3A%22qimo%3A%2F%2Flocalhost%2Fimages%2F";
+    const RAW: &str = "qimo://localhost/images/";
+    if tag.starts_with("card ") && tag.contains("name=\"image\"") {
+        tag.split_once(ENCODED)
+            .or_else(|| tag.split_once(RAW))
+            .map(|(_, tail)| tail)
+    } else if tag.starts_with("img ") {
+        tag.split_once("src=\"")?.1.strip_prefix(RAW)
+    } else {
+        None
+    }
+}
+
+// Check every local image reference including those in the trash. A BLOB is
+// never fetched by this pass. It also runs before generating a user backup.
+pub(super) fn references(conn: &Connection) -> DbResult<()> {
+    validate_tree(conn)?;
+    let mut docs = conn.prepare("SELECT document_id, content_lake FROM document_body")?;
+    let mut images = conn.prepare("SELECT 1 FROM image WHERE id=?")?;
+    let mut rows = docs.query([])?;
+    while let Some(row) = rows.next()? {
+        let doc = row.get::<_, i64>(0)?;
+        let lake = row.get_ref(1)?.as_str()?;
+        for element in lake.split('<').skip(1) {
+            let Some((tag, _)) = element.split_once('>') else {
+                continue;
+            };
+            let Some(source) = local_source(tag) else {
+                continue;
+            };
+            let digits = source
+                .split(|ch: char| !ch.is_ascii_digit())
+                .next()
+                .unwrap_or_default();
+            let id: i64 = digits
+                .parse()
+                .map_err(|_| format!("文档 {doc} 含无效的本地图片地址"))?;
+            if !images.exists([id])? {
+                return Err(format!("文档 {doc} 引用的原图 {id} 缺失，无法安全迁移资料库").into());
+            }
+        }
+    }
+    Ok(())
+}
+
+// SQLite integrity_check validates B-tree structure but not arbitrary changes
+// within an image. Hash one chunk at a time before replacing any active data.
+pub(super) fn originals(conn: &Connection) -> DbResult<()> {
+    let mut stmt = conn.prepare("SELECT id, sha256 FROM image ORDER BY id")?;
+    let mut rows = stmt.query([])?;
+    let mut chunk = vec![0; 1024 * 1024];
+    while let Some(row) = rows.next()? {
+        let id = row.get::<_, i64>(0)?;
+        let digest = row.get_ref(1)?.as_blob()?;
+        let blob = conn.blob_open("main", "image", "data", id, true)?;
+        let mut sha = Sha256::new();
+        for start in (0..blob.len()).step_by(chunk.len()) {
+            let size = (blob.len() - start).min(chunk.len());
+            blob.read_at_exact(&mut chunk[..size], start)?;
+            sha.update(&chunk[..size]);
+        }
+        if blob.is_empty() || sha.finalize()[..] != digest[..] {
+            return Err(format!("备份中的原图 {id} 内容校验失败，当前资料库未更改").into());
+        }
+    }
+    Ok(())
+}
