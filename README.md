@@ -6,6 +6,10 @@
 
 <p align="center"><strong>在 Mac 上离线写作，把笔记和原图留在本机。</strong></p>
 
+<p align="center">
+  <a href="https://github.com/yang-ying-cheng/qimo/releases/latest"><strong>下载最新版（macOS · Apple 芯片）</strong></a>
+</p>
+
 栖墨是一款面向 macOS 的个人知识库。你可以用多级目录整理笔记，在同一篇文档里写文字、插图片、排表格，也可以用一个关键词找回散落在不同知识库里的内容。日常使用无需登录，断网也能编辑、阅读和搜索。
 
 > **本项目仅供个人学习与研究，禁止商用。** 栖墨是独立的个人项目，与语雀官方无隶属关系。授权范围见 [LICENSE](./LICENSE)。
@@ -79,7 +83,7 @@
 | :---: | :---: |
 | [![设置面板中的外观、快捷键与本地数据](./docs/screenshots/settings.png)](./docs/screenshots/settings.png) | [![恢复时替换全部资料的确认提示](./docs/screenshots/restore.png)](./docs/screenshots/restore.png) |
 
-## 在 macOS 上运行
+## 在 macOS 上从源码运行
 
 准备好 Xcode 命令行工具、Node.js、npm 和 Rust。首次安装依赖和编译时需要联网。
 
@@ -97,8 +101,6 @@ npm run tauri -- dev
 ```sh
 npm run tauri -- build --bundles app
 ```
-
-构建产物位于 `src-tauri/target/release/bundle/macos/栖墨.app`。
 
 ## 使用许可与第三方资源
 
