@@ -1,0 +1,40 @@
+dialog.image-text {
+  background: var(--paper);
+  color: var(--ink);
+  width: min(520px, 85vw);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 16px 60px #10131830;
+  padding: 16px 20px;
+}
+dialog.image-text::backdrop {
+  background: #11141c55;
+}
+.image-text header,
+.image-text footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.image-text textarea {
+  background: var(--panel);
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  color: inherit;
+  font: inherit;
+  line-height: 1.8;
+  width: 100%;
+  padding: 12px;
+  height: min(48vh, 410px);
+  resize: none;
+  outline-color: var(--accent);
+  margin-top: 14px;
+}
+.image-text footer {
+  margin-top: 14px;
+  color: var(--muted);
+}
+.image-text button {
+  flex: none;
+}

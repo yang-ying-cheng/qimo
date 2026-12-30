@@ -1,6 +1,12 @@
+mod attachments;
 mod backup;
+mod book_overview;
+mod export;
+mod folders;
 mod images;
+mod lakebook;
 mod links;
+mod markdown;
 #[cfg(target_os = "macos")]
 mod menu;
 mod store;
@@ -13,15 +19,22 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 fn setup_storage(app: &tauri::App, directory: &std::path::Path) -> store::DbResult<()> {
     std::fs::create_dir_all(directory)?;
+    app.manage(folders::Folders::new(directory));
     app.manage(Database::open(&directory.join("qimo.db"))?);
     app.manage(images::ImageCache::open(&directory.join("preview.db")));
     Ok(())
 }
 
 fn main() {
+    if lakebook::run_if_requested() || export::run_if_requested() {
+        return;
+    }
+
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu::build).on_menu_event(menu::handle);
+    #[cfg(target_os = "macos")]
+    let mut launch_urls = Vec::new();
     builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -69,12 +82,44 @@ fn main() {
                 );
             });
         })
+        .register_asynchronous_uri_scheme_protocol("qimo-file", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(folders::serve(&app, request).await);
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             #[cfg(target_os = "macos")]
             menu::sync_shortcut_menu,
+            attachments::export_attachment,
+            export::export_book,
+            export::cancel_export,
+            export::reveal_export,
+            lakebook::import_lakebook,
+            lakebook::import_folder,
+            folders::list_folders,
+            folders::pick_folder,
+            folders::take_opened_folder,
+            folders::remove_folder,
+            folders::list_folder,
+            folders::watch_folder,
+            folders::read_markdown,
+            folders::save_markdown,
+            folders::save_markdown_copy,
+            folders::pictures::save_folder_image,
+            markdown::render_markdown,
+            markdown::editor::edit_markdown,
+            markdown::editor::merge_markdown,
             links::open_url,
+            #[cfg(target_os = "macos")]
+            links::page::open_page,
+            #[cfg(target_os = "macos")]
+            links::page::close_page,
             store::load_workspace,
             store::create_book,
+            store::book_icon::set_book_icon,
+            book_overview::book_overview,
+            store::book_icon::get_book_icon,
             store::rename_book,
             store::delete_book,
             store::move_book,
@@ -86,6 +131,11 @@ fn main() {
             store::load_document,
             store::mark_opened,
             store::save_document,
+            store::publish_document,
+            store::actions::document_info,
+            store::actions::duplicate_document,
+            store::actions::relocate_document,
+            export::export_document,
             store::rename_document,
             store::move_document,
             store::trash_document,
@@ -94,12 +144,32 @@ fn main() {
             store::search_documents,
             images::save_image_info,
             images::get_image_info,
+            #[cfg(target_os = "macos")]
+            images::recognize_image_text,
             backup::backup_database,
             backup::restore_database,
         ])
         .build(tauri::generate_context!())
         .expect("无法启动栖墨")
-        .run(|app, event| {
+        .run(move |app, event| {
+            // Finder may deliver URLs before setup has created the main window.
+            #[cfg(target_os = "macos")]
+            match event {
+                tauri::RunEvent::Opened { urls } => {
+                    if app.try_state::<folders::Folders>().is_some() {
+                        folders::opened(app, urls);
+                    } else {
+                        launch_urls.extend(urls);
+                    }
+                    return;
+                }
+                tauri::RunEvent::Ready
+                    if !launch_urls.is_empty() && app.try_state::<folders::Folders>().is_some() =>
+                {
+                    folders::opened(app, std::mem::take(&mut launch_urls));
+                }
+                _ => {}
+            }
             // A quit from the Dock can bypass the menu. A successful save
             // destroys the last window and lets the next exit proceed.
             if let tauri::RunEvent::ExitRequested { api, .. } = event {

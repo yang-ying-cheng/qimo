@@ -1,8 +1,11 @@
 import { bindLakeShortcuts, registerShortcutHints } from './lakeShortcuts'
-import { invoke } from '@tauri-apps/api/core'
+import { visitPage } from './pageLinks'
+import { scheduleReadingImages, type ImageObserver } from './readingImages'
 import {
   createImageBridge,
+  folderImage,
   localImage,
+  type ImageFolder,
   type FailedImage,
   type ImageEvent,
   type ImageValue,
@@ -27,11 +30,15 @@ interface LakeDocument {
 type Command = (command: string, ...args: unknown[]) => unknown
 
 export interface Lake {
+  registry?: {
+    getCardClass(name: 'image'): { pluginInstance: { intersectionObserver?: ImageObserver } } | null
+  }
   kernel: {
-    model: { document: LakeDocument; editing: { requestFlush(): void } }
+    model: { document: LakeDocument; editing: { newJob(): void } }
     execCommand: Command
   }
   renderer?: {
+    emitPluginEvent(name: string, value: unknown): void
     scrollByNodeId(id: string): void
     getService(id: object): { triggerHotKey(name: string): void }
   }
@@ -58,15 +65,8 @@ export interface Lake {
 
 type Factory = (container: HTMLElement, options: Record<string, unknown>) => Lake
 
-interface CodeBlock {
-  view: { dom: HTMLElement }
-  eventHandlers: object | null
-  off(name: string, listener: unknown): void
-}
-
 declare global {
   interface Window {
-    CodeMirror?: { default: { Instances: CodeBlock[] } }
     Doc: {
       Plugins: {
         Image: { IImageEditorService: { ID: object } }
@@ -144,7 +144,82 @@ function registerImageScheme() {
   const urls = window.Doc.FrameworkUtils.URLUtil
   if (urls.sanitizeImageSrc('qimo://localhost/images/1')) return
   const sanitize = urls.sanitizeImageSrc.bind(urls)
-  urls.sanitizeImageSrc = (src) => (localImage.test(src) ? src : sanitize(src))
+  urls.sanitizeImageSrc = (src) =>
+    localImage.test(src) || folderImage.test(src) ? src : sanitize(src)
+}
+
+// WKWebView keeps marked text in the DOM until the IME commits it to Lake.
+// Wait through the final input event, even if the user starts another word.
+function trackComposition(scroller: HTMLElement) {
+  let pending: Promise<void> | undefined
+  let caption: Promise<void> | undefined
+  let finish: (() => void) | undefined
+  let target: EventTarget | null = null
+  let timer = 0
+
+  function start(event: CompositionEvent) {
+    window.clearTimeout(timer)
+    target = event.target
+    pending ??= new Promise<void>((resolve) => {
+      finish = resolve
+    })
+  }
+
+  function settle() {
+    window.clearTimeout(timer)
+    target = null
+    pending = undefined
+    finish?.()
+    finish = undefined
+  }
+
+  function end(event: Event) {
+    if (event.target !== target) return
+    window.clearTimeout(timer)
+    timer = window.setTimeout(settle, 0)
+  }
+
+  function blur(event: FocusEvent) {
+    end(event)
+    if (!(event.target instanceof Element) || !event.target.matches('.ne-image-title-content'))
+      return
+    // Lake commits a caption in a zero-delay task after blur. Queue ours after
+    // the target listener, even if a sidebar click starts navigation immediately.
+    const commit = Promise.resolve().then(
+      () => new Promise<void>((resolve) => window.setTimeout(resolve, 0)),
+    )
+    caption = commit
+    void commit.then(() => {
+      if (caption === commit) caption = undefined
+    })
+  }
+
+  function pendingInput(drain = false) {
+    const field = document.activeElement
+    if (
+      drain &&
+      !pending &&
+      field instanceof HTMLElement &&
+      field.matches('.ne-image-title-content') &&
+      scroller.contains(field)
+    ) {
+      field.blur()
+    }
+    return pending ?? caption
+  }
+
+  scroller.addEventListener('compositionstart', start, true)
+  scroller.addEventListener('compositionend', end, true)
+  scroller.addEventListener('blur', blur, true)
+  return {
+    pendingInput,
+    dispose() {
+      scroller.removeEventListener('compositionstart', start, true)
+      scroller.removeEventListener('compositionend', end, true)
+      scroller.removeEventListener('blur', blur, true)
+      settle()
+    },
+  }
 }
 
 export function mountLake(
@@ -155,15 +230,20 @@ export function mountLake(
   reading: boolean,
   report: (error: string) => void,
   failed: (images: FailedImage[]) => void,
+  folder?: ImageFolder,
+  onMarkdownLink?: (url: string) => void,
 ) {
   registerImageScheme()
   registerShortcutHints()
-  const images = createImageBridge(report, failed)
+  const images = createImageBridge(report, failed, folder)
+  const allowed = folder ? folderImage : localImage
   const large = largeDocument(content)
   const virtual = !reading && large
   const tiled = reading && large
   const create = reading ? window.Doc.createOpenViewer : window.Doc.createOpenEditor
   const instance = create(root, {
+    // Route viewer links through the app once, without Lake's default window.open.
+    ...(reading && { envAdapter: { openLink: () => {} } }),
     scrollNode: () => scroller,
     toolbar: { container: () => toolbar },
     typography: 'classic',
@@ -176,10 +256,12 @@ export function mountLake(
     clipboard: { payloadPreprocessors: [images.clipboard] },
     image: {
       lazyLoad: true,
+      ...(!reading && { innerButtonWidgets: [] }),
+      // Recognition runs on demand in the local Vision worker, outside Lake's OCR overlay.
       supportImgOCR: false,
       createUploadTask: images.createUploadTask,
-      excludeCapturePatterns: [localImage],
-      useOriginSrc: (src: string) => localImage.test(src),
+      excludeCapturePatterns: [allowed],
+      useOriginSrc: (src: string) => allowed.test(src),
     },
     video: {
       createUploadPromise: async () => {
@@ -194,10 +276,17 @@ export function mountLake(
     instance.theme.setActiveTheme(dark ? 'dark-mode' : 'default')
   }
 
+  const input = reading ? undefined : trackComposition(scroller)
+  const imageObserver = reading
+    ? instance.registry?.getCardClass('image')?.pluginInstance.intersectionObserver
+    : undefined
+  const readingImages = imageObserver && scheduleReadingImages(imageObserver)
   const unbind = reading ? undefined : bindLakeShortcuts(root, instance, virtual, report)
   const themeObserver = new MutationObserver(syncTheme)
   let click: MouseEvent | undefined
   function captureClick(event: MouseEvent) {
+    const anchor = event.target instanceof Element && event.target.closest('a')
+    if (anchor && anchor.hostname === 'qimo.invalid') event.preventDefault()
     click =
       root.isConnected && !root.closest('[inert]') && event.isTrusted && event.button === 0
         ? event
@@ -207,27 +296,21 @@ export function mountLake(
   function visitLink(url: string) {
     // Only a Lake event emitted synchronously during a real user click may leave the WebView.
     if (!click || click.eventPhase === Event.NONE) return
+    if (url.startsWith('https://qimo.invalid/')) click.preventDefault()
     click = undefined
     if (!/^https?:\/\//i.test(url)) return
-    invoke('open_url', { url }).catch((error) => report(String(error)))
+    if (onMarkdownLink && url.startsWith('https://qimo.invalid/markdown/')) return onMarkdownLink(url)
+    visitPage(url).catch((error) => report(String(error)))
   }
 
   function destroy() {
+    readingImages?.dispose()
+    input?.dispose()
     unbind?.()
     themeObserver.disconnect()
     document.removeEventListener('click', captureClick, true)
     images.dispose()
 
-    // Lake 1.71 disposes CodeMirror before asking it to unregister the card listeners.
-    // The adapter has already removed them and nulled its event table by then. Keep
-    // that late off() idempotent only on the retiring document's own code blocks.
-    for (const block of window.CodeMirror?.default.Instances ?? []) {
-      if (!root.contains(block.view.dom)) continue
-      const off = block.off
-      block.off = function (name, listener) {
-        if (this.eventHandlers !== null) off.call(this, name, listener)
-      }
-    }
     instance.destroy()
   }
 
@@ -243,16 +326,21 @@ export function mountLake(
     throw error
   }
 
-  async function snapshot() {
-    if (!reading) await images.waitForImages()
+  function serialize() {
     try {
-      const content = instance.getDocument('text/lake', { includeMeta: true })
-      const plainText = instance.getDocument('text/plain').trim()
+      const content = instance.getDocument('text/lake', folder ? undefined : { includeMeta: true })
+      const plainText = folder ? '' : instance.getDocument('text/plain').trim()
       return { content, plainText }
     } finally {
-      // End Lake 1.71's silent serialization transaction before the next keystroke.
-      if (!reading) instance.kernel.model.editing.requestFlush()
+      // Replace Lake 1.71's empty silent serialization job with a user job.
+      // requestFlush() would also repaint the old selection over live input.
+      if (!reading) instance.kernel.model.editing.newJob()
     }
+  }
+
+  async function snapshot() {
+    if (input) await images.waitForImages(input.pendingInput)
+    return serialize()
   }
 
   // Only a plain, untouched document can be replaced in place. Cards may have
@@ -262,5 +350,16 @@ export function mountLake(
     return reusableText && simpleText(next) && largeDocument(next) === virtual
   }
 
-  return { instance, images, snapshot, destroy, virtual, tiled, acceptsText }
+  return {
+    instance,
+    images,
+    readingImages,
+    pendingInput: input?.pendingInput,
+    serialize,
+    snapshot,
+    destroy,
+    virtual,
+    tiled,
+    acceptsText,
+  }
 }

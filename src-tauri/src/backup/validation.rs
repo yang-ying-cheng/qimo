@@ -1,11 +1,11 @@
-use crate::store::{validate_tree, DbResult};
+use crate::store::{publication, validate_tree, DbResult};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 // Lake serializes an image as a <card name="image" ...> with an
 // encodeURIComponent-encoded JSON payload. Limit scanning to image tags so a
 // pasted URL in prose or code does not require an image row.
-fn local_source(tag: &str) -> Option<&str> {
+pub(crate) fn local_source(tag: &str) -> Option<&str> {
     const ENCODED: &str = "%22src%22%3A%22qimo%3A%2F%2Flocalhost%2Fimages%2F";
     const RAW: &str = "qimo://localhost/images/";
     if tag.starts_with("card ") && tag.contains("name=\"image\"") {
@@ -19,12 +19,41 @@ fn local_source(tag: &str) -> Option<&str> {
     }
 }
 
-// Check every local image reference including those in the trash. A BLOB is
+pub(crate) fn attachment_id(tag: &str) -> Option<&str> {
+    let link = tag
+        .strip_prefix("a ")?
+        .split_once("href=\"https://qimo.invalid/attachments/")?
+        .1;
+    let (id, _) = link.split_once('"')?;
+    (id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(id)
+}
+
+// Check every local media reference including those in the trash. A BLOB is
 // never fetched by this pass. It also runs before generating a user backup.
 pub(super) fn references(conn: &Connection) -> DbResult<()> {
     validate_tree(conn)?;
-    let mut docs = conn.prepare("SELECT document_id, content_lake FROM document_body")?;
+    let mut docs = if publication::installed(conn)? {
+        if conn
+            .prepare(
+                "SELECT 1 FROM document_publication p WHERE p.published=0
+                 AND NOT EXISTS (SELECT 1 FROM document_draft a WHERE a.document_id=p.document_id)",
+            )?
+            .exists([])?
+        {
+            return Err("未发布文档缺少草稿，无法安全迁移资料库".into());
+        }
+        conn.prepare(
+            "SELECT document_id, content_lake FROM document_body
+             UNION ALL SELECT document_id, content_lake FROM document_draft",
+        )?
+    } else {
+        conn.prepare("SELECT document_id, content_lake FROM document_body")?
+    };
     let mut images = conn.prepare("SELECT 1 FROM image WHERE id=?")?;
+    let mut attachments = conn
+        .table_exists(None, "attachment")?
+        .then(|| conn.prepare("SELECT 1 FROM attachment WHERE sha256=?"))
+        .transpose()?;
     let mut rows = docs.query([])?;
     while let Some(row) = rows.next()? {
         let doc = row.get::<_, i64>(0)?;
@@ -33,6 +62,16 @@ pub(super) fn references(conn: &Connection) -> DbResult<()> {
             let Some((tag, _)) = element.split_once('>') else {
                 continue;
             };
+            if let Some(id) = attachment_id(tag) {
+                let exists = match &mut attachments {
+                    Some(stmt) => stmt.exists([id])?,
+                    None => false,
+                };
+                if !exists {
+                    return Err(format!("文档 {doc} 引用的附件缺失，无法安全迁移资料库").into());
+                }
+                continue;
+            }
             let Some(source) = local_source(tag) else {
                 continue;
             };

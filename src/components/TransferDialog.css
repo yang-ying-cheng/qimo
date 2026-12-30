@@ -1,0 +1,70 @@
+.confirm.transfer-dialog {
+  width: min(440px, 90vw);
+  max-height: 90vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.transfer-dialog h3,
+.transfer-dialog .stage,
+.transfer-dialog .counts {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.transfer-dialog h3 svg {
+  color: var(--accent);
+  width: 20px;
+}
+.transfer-dialog h3 .error {
+  color: #dc4a47;
+}
+.transfer-dialog .name {
+  margin-top: 16px;
+  font-weight: 500;
+}
+.transfer-dialog .stage {
+  margin-top: 16px;
+  justify-content: space-between;
+}
+.transfer-dialog progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin: 8px 0;
+  accent-color: var(--accent);
+}
+.transfer-dialog .current,
+.transfer-dialog .counts,
+.transfer-dialog .source,
+.transfer-dialog details {
+  font-size: 13px;
+  color: var(--muted);
+}
+.transfer-dialog .current {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-height: 20px;
+}
+.transfer-dialog .counts {
+  margin-top: 12px;
+  gap: 4px 16px;
+  flex-wrap: wrap;
+}
+.transfer-dialog .source,
+.transfer-dialog details {
+  margin-top: 14px;
+}
+.transfer-dialog summary {
+  cursor: pointer;
+  color: var(--ink);
+}
+.transfer-dialog ul {
+  padding-left: 20px;
+  max-height: 25vh;
+  overflow: auto;
+}
+.transfer-dialog footer {
+  margin-top: 20px;
+}

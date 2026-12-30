@@ -2,6 +2,31 @@
 static READ_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+#[tauri::command]
+async fn qa_page(window: tauri::WebviewWindow) -> Option<String> {
+    use objc2_web_kit::WKWebView;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window
+        .with_webview(move |view| {
+            // SAFETY: the callback runs on the main thread with a live editor.
+            let editor: &WKWebView = unsafe { &*view.inner().cast() };
+            let parent = unsafe { editor.superview() }.unwrap();
+            let page = parent
+                .subviews()
+                .into_iter()
+                .filter_map(|view| view.downcast::<WKWebView>().ok())
+                .find(|view| !std::ptr::eq(&**view, editor));
+            let _ = send.send(page.map(|view| {
+                assert_eq!(view.frame().size.height, editor.frame().size.height - 52.);
+                unsafe { view.title() }
+                    .map(|title| title.to_string())
+                    .unwrap_or_default()
+            }));
+        })
+        .unwrap();
+    receive.await.unwrap()
+}
+
 fn footprint(pid: i32) -> Option<f64> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
     // SAFETY: V2 identifies the output layout, read only after a successful syscall.

@@ -239,6 +239,18 @@ impl Disk {
     }
 }
 
+impl super::ImageCache {
+    // The importer's optional fingerprint index shares the disposable preview DB.
+    pub(crate) fn with_import_index(
+        &self,
+        work: impl FnOnce(&mut Connection) -> rusqlite::Result<()>,
+    ) {
+        if let Some(mut disk) = self.variants.disk.as_ref().and_then(|db| db.lock().ok()) {
+            let _ = work(&mut disk.conn);
+        }
+    }
+}
+
 pub(super) struct Variants {
     memory: Mutex<Memory>,
     disk: Option<Mutex<Disk>>,

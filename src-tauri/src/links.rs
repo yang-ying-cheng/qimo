@@ -1,5 +1,8 @@
 use tauri::Url;
 
+#[cfg(target_os = "macos")]
+pub mod page;
+
 fn web_address(address: &str) -> Result<Url, String> {
     let url = Url::parse(address).map_err(|_| "链接地址无效")?;
     if matches!(url.scheme(), "http" | "https")

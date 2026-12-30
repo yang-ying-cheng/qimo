@@ -1,0 +1,118 @@
+dialog.image-crop[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(880px, 92vw);
+  height: min(720px, 90vh);
+  border: none;
+  border-radius: 12px;
+  padding: 0;
+  margin: auto;
+  background: var(--paper);
+  color: var(--ink);
+  user-select: none;
+  -webkit-user-select: none;
+}
+dialog.image-crop::backdrop {
+  background: #10111580;
+}
+.image-crop header,
+.image-crop footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 16px;
+}
+.image-crop header strong {
+  font-size: 16px;
+  margin-right: 8px;
+}
+.image-crop span,
+.image-crop .percent {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.image-crop footer span {
+  margin-left: 12px;
+}
+@media (max-width: 700px) {
+  .image-crop footer span {
+    display: none;
+  }
+}
+.image-crop .percent {
+  width: 56px;
+}
+.image-crop header button,
+.image-crop .cancel {
+  margin-left: auto;
+}
+.image-crop .viewport {
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--panel);
+  outline: none;
+}
+.image-crop .canvas {
+  display: grid;
+  place-items: center;
+  width: max-content;
+  height: max-content;
+  min-width: 100%;
+  min-height: 100%;
+  padding: 16px;
+  box-sizing: border-box;
+}
+.image-crop .stage {
+  position: relative;
+  cursor: crosshair;
+  touch-action: none;
+  background: repeating-conic-gradient(var(--hover) 0 25%, transparent 0 50%) 0 0 / 16px 16px;
+}
+.image-crop .image {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.image-crop .shade {
+  position: absolute;
+  inset: 0;
+  background: #0008;
+}
+.image-crop img,
+.image-crop [role='status'] {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: none;
+  pointer-events: none;
+}
+.image-crop .selection {
+  position: absolute;
+  outline: 2px solid #3290ff;
+  background:
+    linear-gradient(to right, #fff9 1px, transparent 1px) center / 33.333% 100%,
+    linear-gradient(to bottom, #fff9 1px, transparent 1px) center / 100% 33.333%;
+}
+.image-crop .selection[data-part='move'] {
+  cursor: move;
+}
+.image-crop .selection i {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  transform: translate(-50%, -50%);
+  width: 20px;
+  height: 20px;
+}
+.image-crop .selection i::after {
+  content: '';
+  width: 9px;
+  height: 9px;
+  background: white;
+  border: 1px solid #0003;
+  border-radius: 2px;
+  box-shadow: 0 1px 3px #0003;
+}

@@ -29,45 +29,47 @@ window.runUploadBenchmark = async ({ ipc, report, assert }) => {
   assert(duplicate.id === info.id, '大图未去重')
 }
 
-window.runBenchmark = async ({ ipc, report, find, change, wait, assert, delay }) => {
-  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
-  const waitFrame = async (check, label) => {
-    const start = performance.now()
-    while (!check()) {
-      if (performance.now() - start > 8000)
-        throw new Error(label + ' ' + document.body.innerText.slice(-260))
-      await frame()
-    }
-    return performance.now() - start
-  }
-  const stats = (values) => {
-    const sorted = values.slice().sort((a, b) => a - b)
-    const percentile = (p) => Math.round(sorted[Math.ceil(p * sorted.length) - 1])
-    return { n: values.length, p50: percentile(0.5), p95: percentile(0.95) }
-  }
+// Build the scroll fixture before restarting. The measured viewer never shares
+// a WebKit heap or decoded-image cache with the PNG generator.
+const benchmarkTitles = ['性能验证甲', '性能验证乙', '性能验证长文']
+window.seedBenchmark = async ({ ipc, report, assert }) => {
   const loaded = await ipc('load_document', { id: 1 })
   const seed = typeof loaded === 'string' ? loaded : loaded.content
-  const card = seed.match(/<card .*?<\/card>/)[0]
+  let card = seed.match(/<card .*?<\/card>/)[0]
   assert(card.includes('images%2F1'), 'missing image seed')
+  const scale = window.scrollImageScale || 1
+  // The pasted seed is a small square. Reserve the actual screenshot aspect
+  // ratio for the scroll run, leaving historical switching fixtures unchanged.
+  if (window.runScrollBenchmark) {
+    card = card.replace(/value="data:([^"]+)"/, (_, encoded) => {
+      const value = JSON.parse(decodeURIComponent(encoded))
+      value.originWidth = 1200 * scale
+      value.originHeight = 800 * scale
+      value.width = 1200
+      value.height = 800
+      value.ratio = scale
+      return 'value="data:' + encodeURIComponent(JSON.stringify(value)) + '"'
+    })
+  }
   const baseId = await ipc('create_book', { name: '压测资料库' })
   const create = async (title, content) => {
     const id = await ipc('create_document', { baseId, parentId: null })
     await ipc('save_document', { id, title, content, plainText: title })
+    await ipc('publish_document', { id })
     return id
   }
   const ordinary = Array.from(
     { length: 200 },
     (_, i) => '<p><span>第' + i + '段 ' + '笔记正文内容'.repeat(25) + '</span></p>',
   ).join('')
-  const a = '性能验证甲'
-  const b = '性能验证乙'
-  const c = '性能验证长文'
+  const [a, b, c] = benchmarkTitles
   await create(a, ordinary)
   await create(b, ordinary)
   const canvas = document.createElement('canvas')
-  canvas.width = 1200
-  canvas.height = 800
+  canvas.width = 1200 * scale
+  canvas.height = 800 * scale
   const pen = canvas.getContext('2d')
+  pen.scale(scale, scale)
   const cards = []
   for (let i = 0; i < 200; i++) {
     pen.fillStyle = '#f3f5f6'
@@ -88,8 +90,31 @@ window.runBenchmark = async ({ ipc, report, find, change, wait, assert, delay })
   const library = await ipc('load_workspace', { baseId })
   assert(library.docs.length === 80, 'directory is unbounded')
   await report(
-    '10 万篇目录，普通文档 ' + new Blob([ordinary]).size + ' 字节，200 张 1200×800 不同 PNG 已生成',
+    `10 万篇目录，普通文档 ${new Blob([ordinary]).size} 字节，200 张 ${canvas.width}×${canvas.height} 不同 PNG 已生成`,
   )
+  return { library, ordinary }
+}
+
+window.runBenchmark = async ({ ipc, report, find, change, wait, assert, delay }) => {
+  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+  const waitFrame = async (check, label) => {
+    const start = performance.now()
+    while (!check()) {
+      if (performance.now() - start > (window.runScrollBenchmark ? 30000 : 8000))
+        throw new Error(label + ' ' + document.body.innerText.slice(-260))
+      await frame()
+    }
+    return performance.now() - start
+  }
+  const stats = (values) => {
+    const sorted = values.slice().sort((a, b) => a - b)
+    const percentile = (p) => Math.round(sorted[Math.ceil(p * sorted.length) - 1])
+    return { n: values.length, p50: percentile(0.5), p95: percentile(0.95) }
+  }
+  const [a, b, c] = benchmarkTitles
+  const fixture = window.runScrollBenchmark
+    ? null
+    : await window.seedBenchmark({ ipc, report, assert })
   find('.tools button').click()
   await wait(() => find('.modal input'), 'open search')
   change(find('.modal input'), a)
@@ -98,39 +123,29 @@ window.runBenchmark = async ({ ipc, report, find, change, wait, assert, delay })
   const current = (selector) =>
     (find('.doc-layer:not([inert])') ?? find('.desk'))?.querySelector(selector)
   const ready = (title) =>
-    find('.desk:not([inert])') &&
-    current('input.page-title')?.value === title &&
-    current('.ne-engine[contenteditable=true]')
-  await wait(() => ready(a), 'initial editor')
+    find('.desk:not([inert]) .toggle')?.textContent === '编辑' &&
+    current('h1.page-title')?.textContent === title &&
+    current('.lake-root')?.textContent.includes(title === c ? '第 0 节' : '第0段')
+  await wait(() => ready(a), 'initial preview')
   const switchTo = async (title) => {
     const button = find('.tree .document[title="' + title + '"]')
     assert(button, 'missing row ' + title)
-    // Keep a separate timestamp for actual keyboard focus and for the first frame.
-    let focused
-    const onFocus = (event) => {
-      if (event.target.matches('.ne-engine[contenteditable=true]') && ready(title))
-        queueMicrotask(() => {
-          if (ready(title) && document.activeElement === event.target) focused = performance.now()
-        })
-    }
-    document.addEventListener('focusin', onFocus)
     const start = performance.now()
     button.click()
     await waitFrame(() => ready(title), 'switch ' + title)
-    document.removeEventListener('focusin', onFocus)
-    assert(
-      current('.lake-root').textContent.includes(title === c ? '第 0 节' : '第0段'),
-      '未显示首段',
-    )
+    assert(!current('.ne-engine[contenteditable=true]'), '打开文档时意外进入编辑')
     const text = performance.now() - start
     if (title === c)
       await waitFrame(() => current('.lake-root img[src^="qimo:"]')?.naturalWidth > 0, 'photo')
-    return [text, performance.now() - start, focused === undefined ? null : focused - start]
+    return [text, performance.now() - start]
   }
+  if (window.runScrollBenchmark) {
+    await switchTo(c)
+    return window.runScrollBenchmark({ current, find, frame, waitFrame, stats, assert, report, delay })
+  }
+  const { library, ordinary } = fixture
   const directory = []
   const ordinaryMs = []
-  const focusMs = []
-  const photoFocusMs = []
   const textMs = []
   const photoMs = []
   for (let i = 0; i < 30; i++) {
@@ -144,27 +159,41 @@ window.runBenchmark = async ({ ipc, report, find, change, wait, assert, delay })
   }
   await report('展开万条子节点 ms ' + JSON.stringify(stats(directory)))
   for (let i = 0; i < 30; i++) {
-    const [elapsed, , focus] = await switchTo(i % 2 ? a : b)
+    const [elapsed] = await switchTo(i % 2 ? a : b)
     ordinaryMs.push(elapsed)
-    if (focus !== null) focusMs.push(focus)
   }
-  await report('普通文档获得输入焦点 ms ' + JSON.stringify(stats(focusMs)))
-  await report('普通文档点击至可输入 ms ' + JSON.stringify(stats(ordinaryMs)))
+  await report('普通文档点击至预览首帧 ms ' + JSON.stringify(stats(ordinaryMs)))
   const cold = await switchTo(c)
   await delay(1000)
   await report('200 图首次文字、首张图 ms ' + JSON.stringify(cold))
   for (let i = 0; i < 30; i++) {
     await switchTo(i % 2 ? a : b)
-    const [text, photo, focus] = await switchTo(c)
-    if (focus !== null) photoFocusMs.push(focus)
+    const [text, photo] = await switchTo(c)
     textMs.push(text)
     photoMs.push(photo)
   }
-  await report('200 图获得输入焦点 ms ' + JSON.stringify(stats(photoFocusMs)))
   await report('200 图预热文字、首张图 ms ' + JSON.stringify([stats(textMs), stats(photoMs)]))
   for (let i = 0; i < 10; i++) await switchTo(i % 2 ? c : a)
   assert(!find('.notice'), '编辑器报错 ' + find('.notice')?.textContent)
   await report('切换 100 次完成')
+
+  // Editing now starts from the preview. Measure it separately so creation
+  // of a writable Lake instance does not distort the navigation benchmark.
+  for (const title of [c, a]) {
+    if (!ready(title)) await switchTo(title)
+    const start = performance.now()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', code: 'KeyE', cancelable: true }))
+    await waitFrame(
+      () =>
+        current('input.page-title')?.value === title &&
+        current('.ne-engine[contenteditable=true]') === document.activeElement,
+      'edit ' + title,
+    )
+    await report(title + ' E 至获得输入焦点首帧 ms ' + Math.round(performance.now() - start))
+    assert(find('.toggle')?.textContent === '更新', '编辑已发布文档时未显示更新')
+    find('.toggle').click()
+    await waitFrame(() => ready(title), 'return to preview ' + title)
+  }
 
   // Repeat visits and first opens exercise different paths. Keep the original
   // 100 switches untouched, then visit 30 previously unopened documents.
@@ -177,6 +206,7 @@ window.runBenchmark = async ({ ipc, report, find, change, wait, assert, delay })
       content: ordinary.replace('第0段', '第0段 ' + marker),
       plainText: marker,
     })
+    await ipc('publish_document', { id: doc.id })
   }
   const firstOpen = []
   for (const [index, doc] of unseen.entries()) {

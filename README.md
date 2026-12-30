@@ -7,81 +7,176 @@
 <p align="center"><strong>在 Mac 上离线写作，把笔记和原图留在本机。</strong></p>
 
 <p align="center">
-  <a href="https://github.com/yang-ying-cheng/qimo/releases/latest"><strong>下载最新版（macOS · Apple 芯片）</strong></a>
+  <a href="https://github.com/yang-ying-cheng/qimo/releases/download/v0.1.6/Qimo-0.1.6-macOS-arm64.zip"><strong>下载栖墨 v0.1.6（macOS · Apple 芯片）</strong></a>
+  · <a href="https://github.com/yang-ying-cheng/qimo/releases/tag/v0.1.6">更新说明</a>
 </p>
 
-栖墨是一款面向 macOS 的个人知识库。你可以用多级目录整理笔记，在同一篇文档里写文字、插图片、排表格，也可以用一个关键词找回散落在不同知识库里的内容。日常使用无需登录，断网也能编辑、阅读和搜索。
+## 为什么做这个工具？
 
-> **本项目仅供个人学习与研究，禁止商用。** 栖墨是独立的个人项目，与语雀官方无隶属关系。授权范围见 [LICENSE](./LICENSE)。
+我很喜欢用语雀，偶尔也会把自己拍的照片放进笔记里。有些照片的原图比较大，超过了免费版的上传限制。
 
-![栖墨编辑界面，左侧是展开的文档树，中间是含表格和清单的笔记，右侧是章节大纲](./docs/screenshots/workspace.png)
+当时语雀会员一年 99 元，我觉得比大多数笔记软件都良心。可今年我被拖欠了将近一年的工资，这 99 元也有点舍不得花了。
 
-## 项目来源与致谢
+我找了一圈替代品，始终没找到用起来一样顺手的。语雀用久了，连快捷键都成了习惯。我也不想折腾主题、样式和插件，只想按熟悉的方式写笔记，顺手把照片原图放进去。于是我照着语雀里自己常用的功能，做了栖墨。
 
-栖墨的知识库、文档树和写作界面参考了[语雀](https://www.yuque.com/)。感谢 [Entity-Now/yuque-rich-text](https://github.com/Entity-Now/yuque-rich-text) 分享在 Vue 3 中接入语雀富文本编辑器的实现，为栖墨提供了接入参考。
+栖墨的核心编辑器用的是语雀 **Lake**。欢迎按[项目许可](./LICENSE)进行二次开发，**栖墨及其衍生版本仅限非商业用途**。Lake 等第三方组件仍受各自的许可条款约束。
 
-栖墨实际使用的是 **语雀 Lake 1.71.0**。编辑时调用 `createOpenEditor`，阅读时调用 `createOpenViewer`。两者都直接挂载到桌面应用的本地页面中，无需打开语雀网页或登录语雀账号。接入代码见 [lake.ts](./src/lake.ts) 和 [LakePage.vue](./src/components/LakePage.vue)。
-如有侵权，请联系：y2689615085@gmail.com
+栖墨是一款 macOS 本地笔记应用。你可以把笔记、原图和附件放进本机的 SQLite 资料库，也可以直接编辑访达里的 Markdown 文件。日常写作、看图和搜索无需登录，断网也能用。
 
-栖墨使用 **Tauri 2、Vue 3 和 TypeScript** 构建桌面界面，由 **Rust 和 SQLite** 负责本地存储、全文搜索、原图管理及备份恢复。目前不提供语雀账号同步、云端备份或多人协作。
+[![栖墨的编辑界面，左侧是多级目录，中间是带表格和清单的笔记，右侧是章节大纲](./docs/screenshots/workspace.png)](./docs/screenshots/workspace.png)
 
-## 功能与界面
+以下介绍对应 v0.1.6。截图来自本地 WebKit，使用演示数据，点击可看大图。
 
-以下截图使用演示数据，在本地 WebKit 中截取。点击图片可查看大图。
+## 第一次使用
 
-### 创建知识库，整理文档
+解压下载的 ZIP，将「栖墨.app」拖入「应用程序」。安装包使用本地临时签名，未经 Apple 公证。旧版用户建议先[备份资料库](#备份恢复与升级)再升级。
 
-第一次打开时，给知识库起个名字就可以开始写。比如在「城市漫步」里新建「沿河找书店」，再把访谈提纲、路线图和口述记录放到它下面。拖动文档可以调整顺序和层级。
+在[欢迎页](./docs/screenshots/start.png)选择从哪里开始。已有栖墨备份的用户可以直接选择「从备份恢复」。
 
-| 首次使用 | 切换与管理知识库 | 新建子文档 |
-| :---: | :---: | :---: |
-| [![新建知识库或从备份恢复](./docs/screenshots/start.png)](./docs/screenshots/start.png) | [![切换、排序或重命名知识库](./docs/screenshots/libraries.png)](./docs/screenshots/libraries.png) | [![从文档菜单新建子文档或重命名](./docs/screenshots/tree.png)](./docs/screenshots/tree.png) |
+| 你的笔记在哪里 | 选择 | 之后的修改保存到哪里 |
+| --- | --- | --- |
+| 准备从头写 | 新建知识库 | 栖墨本机资料库 |
+| 语雀导出的 `.lakebook` 文件 | 导入语雀 Lakebook | 新建的知识库，与语雀互不影响 |
+| 想继续用原来的 `.md` 文件 | 打开文件夹 | 直接写回磁盘原文件 |
+| 想把一批 `.md` 文件搬进栖墨 | 导入文件夹 | 新建的知识库，源文件保持原样 |
 
-### 写作与排版
+### 从语雀迁移
 
-在正文中输入 `/` 打开插入菜单，可以添加图片、表格、代码块和公式。输入 `##` 再按空格就能创建二级标题。栖墨会自动保存修改，也可以按 `⌘ S` 手动保存。
+1. 在语雀导出知识库，得到 `.lakebook` 文件。打开栖墨，点击左栏[「知识库」旁的「＋」](./docs/screenshots/shelf-add.png)，选择「导入语雀 Lakebook」。
+2. 选择导出包。栖墨按原来的目录层级和顺序建立新知识库，遇到同名库会自动加序号。[导入窗口](./docs/screenshots/import-progress.png)会显示当前阶段、进度、图片和附件数量，以及复用的本地资源数。
+3. 导入完成后，断网打开几篇图文笔记，点「查看原图」检查照片，点附件名称另存文件。**如果准备删除语雀上的原知识库，建议先核对导入提示，再做一份栖墨备份。**
 
-按 `⌥ ⌘ /` 查看快捷键和 Markdown 输入方式。点击按键组合即可改键，带锁的系统快捷键只供查阅。
+导出包里有些图片和附件只有地址。栖墨优先复用本地资源，缺少的原图和附件需要联网从语雀下载。导入过程不会上传笔记正文。资源下载或校验失败时，本次导入会取消。成功存入资料库的原图和附件可以离线使用，正文中的普通网页链接仍指向原网站。
 
-| 用斜杠插入内容 | 查看与自定义快捷键 |
+### 管理知识库和目录
+
+点击左栏的知识库名称进入首页，查看文档数、字数和更新时间。**左侧目录和首页目录各自记录展开状态和滚动位置**。点击行首箭头展开或收起一层，点击目录标题旁的双箭头展开或收起全部。点击顶部的文档标签可以回到刚才的笔记。
+
+| 用名称首字符作为图标 | 自定义图标与深色外观 |
 | :---: | :---: |
-| [![访谈提纲中的斜杠插入菜单](./docs/screenshots/insert.png)](./docs/screenshots/insert.png) | [![插入类快捷键和对应的 Markdown 语法](./docs/screenshots/shortcuts.png)](./docs/screenshots/shortcuts.png) |
+| [![浅色首页，左侧目录收起，首页目录展开](./docs/screenshots/book-home.png)](./docs/screenshots/book-home.png) | [![深色首页，知识库改用自定义图片](./docs/screenshots/book-home-dark.png)](./docs/screenshots/book-home-dark.png) |
 
-### 阅读与看图
+- 点击知识库图标，可上传图片或恢复默认首字符。自定义图片会居中裁剪为 128 × 128 像素，随资料库备份。
+- 点击中栏顶部的[知识库名称](./docs/screenshots/libraries.png)可以切换或排序。右键点击左栏任一知识库，或点行尾[「…」](./docs/screenshots/shelf-manage.png)，可重命名、导出或删除。只有空知识库可以删除，回收站里也不能有该库的文档。
+- 点击目录里的[文档菜单](./docs/screenshots/tree.png)新建子文档。拖动文档调整顺序和层级。跨知识库整理时，在阅读界面选择「更多 → 移动」，子文档会一起移动。
 
-点击「完成」进入阅读模式，按 `⇧ ⌘ O` 显示章节大纲，点击标题跳到对应段落。外观可选浅色、深色或跟随系统。
+## 写笔记
 
-图片可以从本机选择、拖入或直接粘贴。阅读时单击图片，编辑时双击图片，即可缩放、拖动或查看原图。
+### 草稿、阅读与发布
 
-| 深色阅读模式 | 图片预览与原图 |
+按 `⌘ N` 新建知识库文档后即可开始写作。栖墨会自动保存草稿，也可以按 `⌘ S` 手动保存。第一次写好后点「发布」，以后修改点「更新」，快捷键都是 `⌘ R`。
+
+**发布只更新这台 Mac 上的阅读内容和搜索索引，不会把笔记发到网上。** 已发布和导入的文档默认以阅读模式打开。按 `E` 继续编辑，按 `⇧ ⌘ E` 回看已发布的内容。切换文档或退出后，未发布的修改仍会保留，下次编辑时自动载入。
+
+阅读时按 `⇧ ⌘ O` 打开章节大纲，点击标题跳转。点击右上角「文档信息」，可以查看位置、创建与更新时间、字符数、图片和附件数量及文档大小。按 `Esc` 回到大纲。在[外观设置](./docs/screenshots/settings.png)中可以选择浅色、深色或跟随系统。
+
+| 深色阅读和章节大纲 | 文档信息 |
 | :---: | :---: |
-| [![收起侧栏后的深色阅读界面与章节大纲](./docs/screenshots/reading.png)](./docs/screenshots/reading.png) | [![查看纸鸟图标的预览、缩放和原图选项](./docs/screenshots/image.jpg)](./docs/screenshots/image.jpg) |
+| [![收起侧栏，点击右侧大纲可跳到对应章节](./docs/screenshots/reading.png)](./docs/screenshots/reading.png) | [![查看所在目录、创建与更新时间、字符数和资源大小](./docs/screenshots/document-info.png)](./docs/screenshots/document-info.png) |
 
-### 搜索与替换
+### 排版和快捷键
 
-记得「书店」却忘了放在哪个知识库？按 `⌘ K` 搜索所有知识库的标题和正文。结果会标出关键词，并显示文档路径和匹配片段。只想修改眼前这篇笔记时，在编辑器里按 `⇧ ⌘ F` 即可查找和替换。
+输入 `/` 插入图片、表格、代码块或公式，输入 `##` 后按空格创建二级标题。把鼠标移到段落左侧，拖动六点手柄可以移动整块。左键或右键点击手柄都能打开[块菜单](./docs/screenshots/blocks.png)，转换为标题、列表、引用或折叠块，也可以调整缩进、复制、剪切、删除或在下方添加内容。
+
+按 `⌥ ⌘ /` 打开「设置 → 快捷键」。可以按功能名或按键搜索，改键、清除绑定或恢复默认值。带锁的系统快捷键只供查阅。
+
+| 输入斜杠插入内容 | 自定义快捷键和 Markdown 写法 |
+| :---: | :---: |
+| [![访谈提纲中的斜杠插入菜单](./docs/screenshots/insert.png)](./docs/screenshots/insert.png) | [![插入类快捷键及对应的 Markdown 语法](./docs/screenshots/shortcuts.png)](./docs/screenshots/shortcuts.png) |
+
+### 插入照片和查看原图
+
+可以选择本地图片、拖入照片或直接粘贴截图，**单张原图上限为 256 MiB**。粘贴网页时会跳过外链图片，想保留照片请复制图片本身。知识库里的原图保存在本机数据库中，相同图片按内容去重。
+
+- 编辑时单击图片，可裁剪、旋转、调整尺寸和对齐方式，添加描述或链接。还可以将当前宽度或样式应用到全文，按 `⌘ Z` 一次撤销。
+- 阅读时单击图片，编辑时双击图片，即可放大预览。裁剪和旋转只改变当前引用的显示效果，点击「查看原图」仍能看到完整照片。
+- 图片工具栏还支持复制、替换和提取文字。文字识别使用 Mac 本机的 Vision。图片链接可以在系统浏览器或栖墨窗口中打开。
+
+| 图片编辑工具 | 查看原图 |
+| :---: | :---: |
+| [![选中图片后显示裁剪、宽高和样式等工具](./docs/screenshots/image-tools.jpg)](./docs/screenshots/image-tools.jpg) | [![查看纸鸟图标的预览、缩放和原图选项](./docs/screenshots/image.jpg)](./docs/screenshots/image.jpg) |
+
+### 查找笔记和恢复误删文档
+
+按 `⌘ K` 搜索所有知识库的标题和正文，结果会标出关键词、文档路径和匹配片段。只想改当前文档里的几个词，在编辑器中按 `⇧ ⌘ F` 即可查找和替换。
 
 | 跨知识库搜索「书店」 | 在当前文档中替换为「书铺」 |
 | :---: | :---: |
-| [![跨知识库的标题与正文搜索结果](./docs/screenshots/search.png)](./docs/screenshots/search.png) | [![当前文档内的两处匹配以及逐个和全部替换按钮](./docs/screenshots/find-replace.png)](./docs/screenshots/find-replace.png) |
+| [![标题和正文搜索结果](./docs/screenshots/search.png)](./docs/screenshots/search.png) | [![选择逐个替换或全部替换](./docs/screenshots/find-replace.png)](./docs/screenshots/find-replace.png) |
 
-### 找回最近读过或误删的文档
+[最近访问](./docs/screenshots/recent.png)按打开时间列出文档。误删的文档可以从[回收站](./docs/screenshots/trash.png)恢复。原父文档已不存在时，会恢复到知识库根目录。彻底删除后无法从回收站找回。
 
-「最近访问」按打开时间列出文档。误删的文档可以从回收站恢复，原来的父文档已不存在时，会恢复到知识库根目录。**彻底删除后无法从回收站找回。**
+## 直接编辑本地 Markdown 文件
 
-| 最近访问 | 回收站 |
+点击「文件夹」旁的「＋」，或把文件夹从访达拖到栖墨应用图标上。目录会按需展开，显示子目录和 UTF-8 编码的 `.md` 文件，跳过隐藏项及符号链接。新建文件可在访达中操作。右键选择「移除」只会移除栖墨里的入口。
+
+打开文件时默认进入阅读模式。按 `E` 进入富文本编辑，点击「源码」直接改 Markdown，再点「富文本」切回。暂停输入后自动写回原文件，也可按 `⌘ S` 保存。点击「完成」返回阅读。
+
+| 富文本编辑 | Markdown 源码 |
 | :---: | :---: |
-| [![最近访问的文档、路径和时间](./docs/screenshots/recent.png)](./docs/screenshots/recent.png) | [![从回收站恢复文档或彻底删除](./docs/screenshots/trash.png)](./docs/screenshots/trash.png) |
+| [![本地文件夹中的沿河找书店，使用富文本编辑和章节大纲](./docs/screenshots/folder-rich.png)](./docs/screenshots/folder-rich.png) | [![切换到同一文件的 Markdown 源码](./docs/screenshots/folder-source.png)](./docs/screenshots/folder-source.png) |
 
-### 备份与迁移
+- 仅打开文件或切换模式**不会改写原文件**。保存时尽量保留未改段落、文档头、引用定义、已有图片路径和换行格式。复杂结构可能显示为源码块，Markdown 无法表达的富文本样式不会保留。
+- 新插入的图片放在文档同级的 `assets/` 目录，使用相对路径引用。相同图片在同一目录只保存一份。从正文移除图片会保留磁盘文件。阅读时可以打开相对路径指向的其他笔记，网络图片显示为链接，点击才会访问。
+- 栖墨会监视当前文件夹。其他应用改动文件时，如果没有待保存的修改，栖墨会自动刷新。发生冲突时会暂停写入，可选「另存为…」保留草稿，或选「放弃草稿」重新读取磁盘内容。原文件已删除时，放弃草稿会关闭文档。
 
-在「设置 → 备份数据」中导出一个 `.db` 文件，就能带走全部知识库、文档、原图和回收站内容。换 Mac 时，可以在首次使用页面选择「从备份恢复」。
+### 把文件夹转为知识库
 
-**恢复会替换当前资料库。** 栖墨会先校验备份，并为当前数据创建安全副本。建议把备份另存到其他磁盘。
+如果想把这些笔记纳入跨库搜索、最近访问和资料库备份，右键点击已打开的文件夹，选择「转为知识库」。也可以从「知识库 → ＋ → 导入文件夹」开始。导入后，两边各自保存修改，互不覆盖。
 
-| 外观与备份设置 | 恢复前的确认提示 |
+导入会保留目录层级、常见 Markdown 排版和文档互链，把引用的文件夹内图片、附件及内嵌图片存进 SQLite。**导入时会联网下载文档中引用的公网图片。** 单篇导入上限为 128 MiB，单张图片上限为 256 MiB。缺失资源或下载失败会列在导入提示里，请在移走源文件前核对。文档无法读取或解码时会取消整次导入。
+
+## 导出和备份
+
+想在其他软件里继续写，选 Markdown。想分享排好版的文档，选 PDF。想换 Mac，保留所有知识库和草稿，选资料库备份。
+
+### 导出单篇文档
+
+在知识库阅读界面点击右上角[「更多 → 导出」](./docs/screenshots/document-export.png)，选择「MD 格式」或「PDF 格式」。单篇导出只包含当前已发布的文档。Markdown 会把原图和附件放进旁边的 `文档名.assets/` 目录，PDF 和打印会嵌入图片并保留附件名称。
+
+「更多」里也可以打印、复制、移动和删除。复制会在同一目录新建独立文档，图片和附件共用本地资源。
+
+### 导出整个知识库
+
+右键点击左栏任一知识库，将鼠标移到[「导出」](./docs/screenshots/shelf-export.png)，选择「导出为文件夹」「导出为压缩包」或「导出为 PDF」。三种方式都按原目录层级输出，遇到同名文件夹或压缩包会自动加序号。
+
+> 整库导出会带上从未发布过的新笔记。已经发布过的文档只导出最近发布的内容，**如需带上最新修改，请先点「更新」**。导出不包含回收站。
+
+**文件夹和 ZIP** 都用 Markdown 保存正文。图片和附件按原始字节写出，库内文档互链和资源引用改为相对路径。有正文的父文档会同时保留同名文件和子目录，例如 `沿河找书店.md` 和 `沿河找书店/访谈提纲.md`。可以在导出时选择资源放在哪里。
+
+| 存放方式 | 目录示例 | 适合的用法 |
+| --- | --- | --- |
+| 集中存储（默认） | 根目录下的 `images/` 和 `attachments/` | 整库搬走，重复引用的资源只存一份 |
+| 按目录存储 | `游记/images/` 和 `游记/attachments/` | 单独搬走一个主题目录 |
+| 按文档存储 | `游记/东桥.assets/` 下的 `images/` 和 `attachments/` | 单独带走一篇文档及其资源 |
+
+[导出为 PDF](./docs/screenshots/export-pdf.png) 需要 macOS 11 或更高版本。每篇文档生成一份分页 PDF，原图嵌入正文，附件另存到根目录的 `attachments/`。系统打印会重新封装图片，需要保留与原文件逐字节一致的照片时，请选文件夹或 ZIP。
+
+| 选择图片和附件的存放方式 | 查看导出进度 |
 | :---: | :---: |
-| [![设置面板中的外观、快捷键与本地数据](./docs/screenshots/settings.png)](./docs/screenshots/settings.png) | [![恢复时替换全部资料的确认提示](./docs/screenshots/restore.png)](./docs/screenshots/restore.png) |
+| [![导出为 ZIP 时可选集中、按目录或按文档存储](./docs/screenshots/export-zip.png)](./docs/screenshots/export-zip.png) | [![导出进度显示当前文档、完成篇数和资源数量](./docs/screenshots/export-progress.png)](./docs/screenshots/export-progress.png) |
+
+导出在本机独立进程中完成，按块读取文件，ZIP 直接写入压缩包。点击「取消导出」或按 `Esc` 后可选择继续或停止，停止时会清理临时输出。完成后可在访达中查看结果。
+
+导出遇到本地原图或附件缺失、校验失败时，会提示出错的文档并清理临时输出。外部图片只保留链接，导出时不会联网。部分专有卡片会转成标题、封面或链接，PDF 中的公式保留源码。需要完整恢复编辑器内容时，请用备份。
+
+### 备份、恢复与升级
+
+在[「设置 → 本地数据 → 备份数据」](./docs/screenshots/settings.png)生成一份 `.db` 文件，包含所有知识库、文档、草稿、原图、附件和回收站内容。建议另存一份到其他磁盘。直接打开的本地 Markdown 文件夹、快捷键设置和预览缓存不包含在这份备份里。
+
+**[从备份恢复](./docs/screenshots/restore.png)会替换当前资料库。** 栖墨会先校验备份，并为当前资料库创建安全副本。
+
+旧资料库首次保存自定义图标时可能升级到 v4，首次新建或复制文档、保存草稿时可能升级到 v5。旧版栖墨可能无法打开升级后的资料库或备份。如需继续使用旧版，请先备份。
+
+## 项目来源与技术实现
+
+栖墨是独立的个人项目，与[语雀](https://www.yuque.com/)官方无隶属关系。感谢 [Entity-Now/yuque-rich-text](https://github.com/Entity-Now/yuque-rich-text) 分享语雀富文本编辑器的接入方法。
+
+- **编辑器**使用语雀 Lake 1.71.0。编辑和阅读分别调用 `createOpenEditor` 和 `createOpenViewer`，直接挂载在本地页面中。接入代码见 [lake.ts](./src/lake.ts) 和 [LakePage.tsx](./src/components/LakePage.tsx)。
+- **桌面应用**使用 Tauri 2、React 18 和 TypeScript。工作区与 Lake [共用本地 React 和 ReactDOM](./src/lakeReact.ts)。编辑器资源随应用提供，启动和日常编辑无需从 CDN 下载。
+- **本地存储**由 Rust 和 SQLite 负责，支持全文检索、原图管理和备份恢复。栖墨不提供语雀账号同步、云端备份或多人协作。
+
+性能记录涵盖[十万条目录记录与多图文档](./docs/react-benchmark.md)、[多图笔记快速滚动](./docs/reading-scroll.md)和[本地文件夹分页及导入](./docs/folders.md)。
 
 ## 在 macOS 上从源码运行
 
@@ -109,3 +204,5 @@ npm run tauri -- build --bundles app
 语雀 Lake、第三方脚本、字体和图标的权利归各自权利人所有。栖墨的许可证不授予这些资源的使用或再分发权。Lake 及部分配套资源的再分发授权尚未核实。
 
 已收录的声明见 [CodeMirror、KaTeX 和 mhchem](./public/lake/runtime/licenses/) 及 [React](./public/lake/vendor/React-LICENSE.txt)。样式、字体和图标的来源见[资源索引](./public/lake/styles/sources.json)。
+
+如涉及侵权，请联系 [y2689615085@gmail.com](mailto:y2689615085@gmail.com)。

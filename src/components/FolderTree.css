@@ -1,0 +1,30 @@
+.library .folder-tree .tree-heading {
+  gap: 9px;
+  padding-left: 6px;
+}
+.library .folder-tree .tree-heading > svg {
+  color: var(--accent);
+}
+.library .folder-tree strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+.library .folder-tree .directory {
+  margin-top: 0;
+}
+.library .folder-tree .row {
+  gap: 6px;
+}
+.library .folder-tree .row:not([aria-expanded]) svg {
+  margin-left: 20px;
+}
+.library .folder-tree .load:disabled {
+  opacity: 1;
+  color: var(--muted);
+}
+.library .folder-placeholder {
+  flex: 0 0 12px;
+  margin: 10px 24px;
+  background: var(--hover);
+  border-radius: 4px;
+}

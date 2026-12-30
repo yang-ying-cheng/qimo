@@ -53,7 +53,17 @@ export function installFixture(png) {
         case 'load_document':
           window.loads.push(args.id)
           if (window.baseline) return note.content
-          return { content: args.known === note.content ? null : note.content, tag: note.content }
+          return {
+            content: args.known === note.content ? null : note.content,
+            tag: note.content,
+            title: note.title,
+            published: !!note.published,
+            hasDraft: !note.published,
+          }
+        case 'publish_document':
+          note.published = true
+          persist()
+          return
         case 'mark_opened':
           if (window.holdVisit)
             await new Promise((resolve) => {

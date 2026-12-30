@@ -1,0 +1,205 @@
+#app > .overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: grid;
+  place-items: center;
+  background: rgba(16, 22, 32, 0.28);
+}
+.modal {
+  box-sizing: border-box;
+  width: min(540px, 94vw);
+  max-height: 84vh;
+  overflow: auto;
+  padding: 20px 22px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 42px #0002;
+}
+.modal h2,
+.modal header,
+.modal button:where(:not(.shortcuts *)),
+.modal .entry,
+.modal > .list .row,
+.modal .search,
+.modal .actions,
+.modal .themes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.modal header {
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.modal h2,
+.modal h3 {
+  color: var(--ink);
+  font-weight: 600;
+  margin: 0;
+}
+.modal h2 {
+  font-size: 17px;
+}
+.modal h3 {
+  font-size: 14px;
+  margin-bottom: 10px;
+}
+.modal button:where(:not(.shortcuts *)) {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  padding: 6px 8px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.modal button:where(:not(.shortcuts *)):hover {
+  background: var(--hover);
+}
+.modal button:where(:not(.shortcuts *)):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.modal svg:where(:not(.shortcuts *)) {
+  flex: none;
+  stroke-width: 1.75;
+}
+.modal header button,
+.modal .entry svg,
+.modal .search,
+.modal p:where(:not(.shortcuts *)),
+.modal small {
+  color: var(--muted);
+}
+.modal header button {
+  padding: 5px;
+}
+.modal.wide {
+  width: min(760px, 94vw);
+  height: min(710px, 84vh);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.modal .keyboard-entry button {
+  width: 100%;
+}
+.modal .keyboard-entry small {
+  margin-left: auto;
+}
+.modal .keyboard-entry,
+.modal .themes {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 20px;
+  margin-bottom: 20px;
+}
+.modal .actions,
+.modal .themes {
+  flex-wrap: wrap;
+}
+.modal .settings button {
+  border: 1px solid var(--line);
+  padding: 9px 13px;
+}
+.modal .themes button {
+  flex: 1;
+  justify-content: center;
+}
+.modal button:where(:not(.shortcuts *))[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--tint);
+  border-color: var(--accent);
+}
+.modal p:where(:not(.shortcuts *)) {
+  font-size: 13px;
+  line-height: 1.7;
+  margin: 0 0 14px;
+}
+.modal .search {
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  margin-bottom: 10px;
+}
+.modal .search:focus-within {
+  border-color: var(--accent);
+}
+.modal .search input {
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  border: 0;
+  outline: none;
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+}
+.modal > .list {
+  overflow: auto;
+  max-height: 54vh;
+}
+.modal .placeholder {
+  margin: 42px 0;
+  text-align: center;
+}
+.modal .entry,
+.modal .details {
+  flex: 1;
+  min-width: 0;
+}
+.modal .entry {
+  text-align: left;
+  gap: 10px;
+  padding: 10px 8px;
+}
+.modal .details > * {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.modal .details small {
+  margin-top: 4px;
+}
+.modal small {
+  font-size: 12px;
+}
+.modal > .list .row > button:not(.entry) {
+  font-size: 13px;
+}
+.modal mark {
+  background: var(--tint);
+  color: var(--accent);
+  font-weight: 600;
+}
+.modal .highlighted .entry {
+  background: var(--hover);
+}
+.modal .details .snippet {
+  color: var(--ink);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.modal > footer {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--muted);
+}
+.modal button:where(:not(.shortcuts *)):disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.modal .danger {
+  color: #dc4a47;
+}

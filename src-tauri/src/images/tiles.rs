@@ -56,14 +56,14 @@ pub(super) fn metadata(db: Database, source: Original) -> Option<Details> {
     })
 }
 
-struct Progress {
+pub(super) struct Progress {
     source: Original,
     png: Reader<BufReader<BlobReader>>,
     row: u32,
 }
 
 impl Progress {
-    fn open(db: Database, source: Original) -> DbResult<Self> {
+    pub(super) fn open(db: Database, source: Original) -> DbResult<Self> {
         let blob = BlobReader::new(db, source);
         let png = decoder(BufReader::with_capacity(MIB, blob))?;
         if !supported(png.info()) {
@@ -88,12 +88,6 @@ impl Progress {
             tile_height: Some(HEIGHT),
         };
         let rows = HEIGHT.min(header.height - start);
-        let mut data = Vec::new();
-        let mut encoder = Encoder::new(&mut data, header.width, rows);
-        let (color, depth) = self.png.output_color_type();
-        encoder.set_color(color);
-        encoder.set_depth(depth);
-        encoder.set_compression(Compression::Fast);
 
         // Jumps must advance the DEFLATE stream, but skipped rows need no
         // output buffer, re-encoding, database writes or WebKit requests.
@@ -101,21 +95,45 @@ impl Progress {
             self.png.next_row()?.ok_or("图片数据不完整")?;
             self.row += 1;
         }
+        Ok((
+            Image {
+                mime: "image/png".into(),
+                data: self.read_rows(rows, 0, &mut Vec::new())?,
+            },
+            details,
+        ))
+    }
+
+    /// OCR keeps a small overlap so it can recognize lines on strip boundaries
+    /// without rewinding DEFLATE. Preview strips pass zero and store no rows.
+    pub(super) fn read_rows(
+        &mut self,
+        rows: u32,
+        overlap: u32,
+        carry: &mut Vec<u8>,
+    ) -> DbResult<Vec<u8>> {
+        let mut data = Vec::new();
+        let mut encoder = Encoder::new(&mut data, self.png.info().width, rows);
+        let (color, depth) = self.png.output_color_type();
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        encoder.set_compression(Compression::Fast);
         let mut writer = encoder.write_header()?;
         let mut stream = writer.stream_writer()?;
-        for _ in 0..rows {
-            stream.write_all(self.png.next_row()?.ok_or("图片数据不完整")?.data())?;
+        let prefix = if carry.is_empty() { 0 } else { overlap };
+        stream.write_all(carry)?;
+        carry.clear();
+        for index in prefix..rows {
+            let row = self.png.next_row()?.ok_or("图片数据不完整")?;
+            stream.write_all(row.data())?;
+            if index >= rows - overlap {
+                carry.extend_from_slice(row.data());
+            }
             self.row += 1;
         }
         stream.finish()?;
         writer.finish()?;
-        Ok((
-            Image {
-                mime: "image/png".into(),
-                data,
-            },
-            details,
-        ))
+        Ok(data)
     }
 }
 

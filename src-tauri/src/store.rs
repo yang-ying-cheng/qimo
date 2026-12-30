@@ -1,8 +1,11 @@
+pub mod actions;
+pub(crate) mod book_icon;
 mod database;
+pub(crate) mod publication;
 mod search;
 mod tree;
 
-pub(crate) use database::{initialize, version};
+pub(crate) use database::{initialize, open_reader, version};
 pub use database::{Database, DbResult};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
@@ -21,12 +24,17 @@ pub struct Workspace {
     active_id: Option<i64>,
     docs: Vec<Document>,
     ancestors: Vec<Document>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    initial_children: Option<Vec<Document>>,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Book {
     id: i64,
     name: String,
+    has_icon: bool,
+    has_documents: bool,
 }
 
 #[derive(Serialize)]
@@ -38,6 +46,7 @@ pub struct Document {
     title: String,
     last_opened_at: Option<i64>,
     has_children: bool,
+    updated_at: i64,
 }
 
 #[derive(Serialize)]
@@ -53,7 +62,7 @@ const DOCUMENTS: &str = "
     SELECT d.id, d.base_id, d.parent_id, d.title, d.last_opened_at, EXISTS (
                SELECT 1 FROM document c
                WHERE c.base_id = d.base_id AND c.parent_id = d.id AND c.deleted_at IS NULL
-           )
+           ), d.updated_at
     FROM document d";
 
 impl Document {
@@ -65,6 +74,7 @@ impl Document {
             title: row.get(3)?,
             last_opened_at: row.get(4)?,
             has_children: row.get(5)?,
+            updated_at: row.get(6)?,
         })
     }
 
@@ -93,13 +103,29 @@ impl Entry {
     }
 }
 
-fn workspace(conn: &Connection, requested: Option<i64>, focus: Option<i64>) -> DbResult<Workspace> {
-    let mut stmt = conn.prepare("SELECT id, name FROM knowledge_base ORDER BY sort_order, id")?;
+pub(crate) fn workspace(
+    conn: &Connection,
+    requested: Option<i64>,
+    focus: Option<i64>,
+) -> DbResult<Workspace> {
+    let has_icon = if book_icon::installed(conn)? {
+        "EXISTS(SELECT 1 FROM book_icon i WHERE i.base_id=b.id)"
+    } else {
+        "0"
+    };
+    // The document_tree index covers this live-document check. Deletion also checks trash.
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT b.id, b.name, {has_icon},
+                EXISTS(SELECT 1 FROM document d WHERE d.base_id=b.id AND d.deleted_at IS NULL)
+         FROM knowledge_base b ORDER BY b.sort_order, b.id"
+    ))?;
     let books = stmt
         .query_map([], |row| {
             Ok(Book {
                 id: row.get(0)?,
                 name: row.get(1)?,
+                has_icon: row.get(2)?,
+                has_documents: row.get(3)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -146,12 +172,18 @@ fn workspace(conn: &Connection, requested: Option<i64>, focus: Option<i64>) -> D
         Some(id) => tree::ancestors(conn, id)?,
         None => Vec::new(),
     };
+    // Opening an imported book for the first time also works after a restart.
+    let initial_children = match base_id {
+        Some(id) if active.is_none() || focus.is_some() => tree::initial_children(conn, id, &docs)?,
+        _ => None,
+    };
     Ok(Workspace {
         books,
         base_id,
         active_id,
         docs,
         ancestors,
+        initial_children,
     })
 }
 
@@ -233,16 +265,18 @@ fn book_name(name: &str) -> DbResult<&str> {
     Ok(name)
 }
 
+pub(crate) fn insert_book(conn: &Connection, name: &str) -> DbResult<i64> {
+    conn.execute(
+        "INSERT INTO knowledge_base(name,sort_order)
+         SELECT ?, COALESCE(MAX(sort_order), -1)+1 FROM knowledge_base",
+        [book_name(name)?],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
 #[tauri::command]
 pub async fn create_book(db: State<'_, Database>, name: String) -> Result<i64, String> {
-    db.run(move |conn| {
-        conn.execute(
-            "INSERT INTO knowledge_base(name,sort_order) SELECT ?, COALESCE(MAX(sort_order), -1)+1 FROM knowledge_base",
-            [book_name(&name)?],
-        )?;
-        Ok(conn.last_insert_rowid())
-    })
-    .await
+    db.run(move |conn| insert_book(conn, &name)).await
 }
 
 #[tauri::command]
@@ -284,14 +318,18 @@ pub async fn create_document(
     base_id: i64,
     parent_id: Option<i64>,
 ) -> Result<i64, String> {
-    db.edit_document(move |conn| tree::create(conn, base_id, parent_id))
+    db.edit_document(move |conn| publication::create(conn, base_id, parent_id))
         .await
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Body {
     content: Option<String>,
     tag: Option<String>,
+    title: String,
+    published: bool,
+    has_draft: bool,
 }
 
 // Oversized documents never stay mounted. Skip the extra pass over their text.
@@ -299,13 +337,28 @@ fn content_tag(content: &str) -> Option<String> {
     (content.len() <= 2 * 1024 * 1024).then(|| format!("{:x}", Sha256::digest(content)))
 }
 
-fn load_body(conn: &Connection, id: i64, known: Option<String>) -> DbResult<Body> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT COALESCE(b.content_lake, '') FROM document d
+fn load_body(conn: &Connection, id: i64, known: Option<String>, draft: bool) -> DbResult<Body> {
+    let drafts = publication::installed(conn)?;
+    let mut stmt = conn.prepare_cached(if drafts {
+        "SELECT CASE WHEN a.id IS NOT NULL AND (?2 OR p.published=0)
+                     THEN a.content_lake ELSE COALESCE(b.content_lake, '') END,
+                CASE WHEN a.id IS NOT NULL AND (?2 OR p.published=0) THEN a.title ELSE d.title END,
+                COALESCE(p.published,1), a.id IS NOT NULL
+         FROM document d
+         LEFT JOIN document_publication p ON p.document_id=d.id
+         LEFT JOIN document_draft a ON a.document_id=d.id
          LEFT JOIN document_body b ON b.document_id=d.id
-         WHERE d.id=? AND d.deleted_at IS NULL",
-    )?;
-    let mut rows = stmt.query([id])?;
+         WHERE d.id=?1 AND d.deleted_at IS NULL"
+    } else {
+        "SELECT COALESCE(b.content_lake, ''), d.title, 1, 0 FROM document d
+         LEFT JOIN document_body b ON b.document_id=d.id
+         WHERE d.id=? AND d.deleted_at IS NULL"
+    })?;
+    let mut rows = if drafts {
+        stmt.query(params![id, draft])?
+    } else {
+        stmt.query([id])?
+    };
     let row = rows.next()?.ok_or("文档已删除或不存在，请刷新后重试")?;
     // Hash SQLite's borrowed text first. A cache hit does not need a second
     // copy of the document, even when the last modification time is unchanged.
@@ -315,6 +368,9 @@ fn load_body(conn: &Connection, id: i64, known: Option<String>) -> DbResult<Body
     Ok(Body {
         content: (!unchanged).then(|| content.to_owned()),
         tag,
+        title: row.get(1)?,
+        published: row.get(2)?,
+        has_draft: row.get(3)?,
     })
 }
 
@@ -323,8 +379,13 @@ pub async fn load_document(
     db: State<'_, Database>,
     id: i64,
     known: Option<String>,
+    draft: Option<bool>,
 ) -> Result<Body, String> {
-    db.read(move |conn| load_body(conn, id, known)).await
+    db.read(move |conn| {
+        let tx = conn.transaction()?;
+        load_body(&tx, id, known, draft.unwrap_or_default())
+    })
+    .await
 }
 
 // A discarded navigation result must never affect recents. The UI acknowledges
@@ -353,24 +414,17 @@ fn update_title(conn: &Connection, id: i64, title: &str) -> DbResult<()> {
     )?)
 }
 
-fn save(
-    conn: &mut Connection,
+pub(crate) fn insert_imported_body(
+    conn: &Connection,
     id: i64,
-    title: &str,
     content: &str,
     text: &str,
-    signature: &[u8],
 ) -> DbResult<()> {
-    let tx = conn.transaction()?;
-    update_title(&tx, id, title)?;
-    tx.execute(
-        "INSERT INTO document_body(document_id, content_lake, plain_text) VALUES (?,?,?)
-         ON CONFLICT(document_id) DO UPDATE SET content_lake=excluded.content_lake,plain_text=excluded.plain_text",
-        params![id, content, text],
-    )?;
-    search::update_index(&tx, id, signature)?;
-    tx.commit()?;
-    Ok(())
+    conn.prepare_cached(
+        "INSERT INTO document_body(document_id, content_lake, plain_text) VALUES (?,?,?)",
+    )?
+    .execute(params![id, content, text])?;
+    search::insert_index(conn, id, &search::signature(text))
 }
 
 #[tauri::command]
@@ -381,19 +435,22 @@ pub async fn save_document(
     content: String,
     plain_text: String,
 ) -> Result<Option<String>, String> {
-    let (text, signature, content, tag) = tauri::async_runtime::spawn_blocking(move || {
-        let signature = search::signature(&plain_text);
+    let (content, tag) = tauri::async_runtime::spawn_blocking(move || {
         let tag = content_tag(&content);
-        (plain_text, signature, content, tag)
+        (content, tag)
     })
     .await
     .map_err(|error| error.to_string())?;
-    db.edit_document(move |conn| {
-        save(conn, id, &title, &content, &text, &signature)?;
-        Ok(id)
-    })
-    .await?;
+    db.edit_document(move |conn| publication::save_draft(conn, id, &title, &content, &plain_text))
+        .await?;
     Ok(tag)
+}
+
+#[tauri::command]
+pub async fn publish_document(db: State<'_, Database>, id: i64) -> Result<(), String> {
+    db.edit_document(move |conn| publication::publish(conn, id))
+        .await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -403,7 +460,7 @@ pub async fn rename_document(
     title: String,
 ) -> Result<(), String> {
     db.edit_document(move |conn| {
-        update_title(conn, id, &title)?;
+        publication::rename(conn, id, &title)?;
         Ok(id)
     })
     .await?;

@@ -48,7 +48,8 @@ async function localPage() {
             ancestors: [doc],
           }
         if (name === 'load_document')
-          return { content: localStorage.getItem('body') || '', tag: null }
+          return { content: localStorage.getItem('body') || '', tag: null, published: !!localStorage.getItem('published') }
+        if (name === 'publish_document') return localStorage.setItem('published', 'yes')
         if (name === 'mark_opened') return
         if (name === 'save_document') {
           localStorage.setItem('body', args.content)
@@ -66,11 +67,26 @@ async function localPage() {
 try {
   const page = await localPage()
   assert.equal(await page.locator('iframe').count(), 0)
+  const runtime = await page.evaluate(() => ({
+    version: window.React.version,
+    scripts: Array.from(
+      document.scripts,
+      (script) => new URL(script.src, location.href).pathname,
+    ).filter((path) => /\/(?:react(?:-dom)?\.min|doc\.umd)\.js$/.test(path)),
+  }))
+  assert.deepEqual(runtime, {
+    version: '18.2.0',
+    scripts: [
+      '/lake/vendor/react.min.js',
+      '/lake/vendor/react-dom.min.js',
+      '/lake/runtime/doc.umd.js',
+    ],
+  })
   await page.locator('.ne-ui-toolbar').first().waitFor()
   await page.locator('.ne-engine').first().click()
   await page.keyboard.insertText('笔记正文验证')
   await page.waitForFunction(() => localStorage.getItem('body')?.includes('笔记正文验证'))
-  await page.getByRole('button', { name: '完成', exact: true }).click()
+  await page.getByRole('button', { name: '发布', exact: true }).click()
   await page.waitForFunction(
     () =>
       document.querySelector('.lake-root')?.textContent.includes('笔记正文验证') &&

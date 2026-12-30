@@ -288,19 +288,26 @@ impl Cache {
 
     // Keep edits as mandatory candidates. Ranking, duplicate suppression,
     // paths, snippets and trash state are always verified in the read snapshot.
-    pub(in crate::store) fn edit(&self, work: impl FnOnce() -> DbResult<i64>) -> DbResult<i64> {
+    pub(in crate::store) fn edit<T: Copy + Into<Option<i64>>>(
+        &self,
+        work: impl FnOnce() -> DbResult<T>,
+    ) -> DbResult<T> {
         // The optional filter must never make an otherwise valid save fail.
         let Ok(mut state) = self.0.lock() else {
             return work();
         };
-        let id = work()?;
+        // Autosaving a private draft does not change any searchable text.
+        let changed = work()?;
+        let Some(id) = changed.into() else {
+            return Ok(changed);
+        };
         if (state.blocks.is_some() || state.building) && state.changed.len() <= MAX_CHANGED {
             state.changed.insert(id);
             if state.changed.len() > MAX_CHANGED {
                 state.blocks = None;
             }
         }
-        Ok(id)
+        Ok(changed)
     }
 
     pub(in crate::store) fn candidates(

@@ -4,14 +4,17 @@ import { webkit } from 'playwright'
 import { origin, serveApp, serveImages } from './webkit.mjs'
 
 const entry = `
-  import { createApp, h, shallowRef, effectScope } from 'vue'
-  import { useDocument } from './useDocument'
-  import LakePage from './components/LakePage.vue'
-  import ImagePreview from './components/ImagePreview.vue'
+  import React, {createElement as h, createRef} from 'react'
+  import {createDocumentSession} from './documentSession'
+  import LakePage from './components/LakePage'
+  import ImagePreview from './components/ImagePreview'
   import './workspace.css'
-  const preview = shallowRef('')
-  const component = shallowRef()
-  const documentState = shallowRef()
+  if (React !== window.React || h !== window.React.createElement)
+    throw new Error('React runtime is not shared with Lake')
+  const root = window.ReactDOM.createRoot(document.getElementById('app'))
+  const component = createRef()
+  let preview
+  let documentState
   // Inspect the same task and event record that are reachable from a live card.
   const lake = window.Doc
   window.Doc = Object.create(lake, {
@@ -33,39 +36,41 @@ const entry = `
   window.changes = 0
   window.messages = []
   window.openPage = (content = '', reading = false) => {
-    documentState.value = { content, reading, key: (documentState.value?.key ?? 0) + 1 }
+    documentState = { content, reading, key: (documentState?.key ?? 0) + 1 }
+    render()
   }
-  window.snapshot = () => component.value.snapshot()
-  window.closePage = () => { documentState.value = undefined }
-  window.focusBody = () => component.value.focusBody()
+  window.snapshot = () => component.current.snapshot()
+  window.closePage = () => { documentState = undefined; render() }
+  window.focusBody = () => component.current.focusBody()
   let session
   window.saveImmediately = async (type, html, count) => {
-    const scope = effectScope()
-    session = scope.run(() => useDocument(message => window.messages.push(message)))
-    session.editor.value = component.value
-    session.active.value = { id: 7, title: '关闭前写入' }
+    session = createDocumentSession(message => window.messages.push(message), () => {})
+    session.editor.current = component.current
+    session.doc.active = { id: 7, title: '关闭前写入' }
     window.saved = []
     try {
       window.send(type, html, count)
-      const dirty = session.state.value
+      const dirty = session.doc.state
       document.querySelector('main').inert = true
       await session.flush()
-      return { dirty, state: session.state.value, saved: window.saved }
+      return { dirty, state: session.doc.state, saved: window.saved }
     } finally {
-      scope.stop()
+      session.dispose()
       session = undefined
       document.querySelector('main').inert = false
     }
   }
-  createApp(() => h('main', {class:'desk',style:'height:100%'}, [
-    documentState.value && h(LakePage, {
-      ...documentState.value, ref:component, title:'图片验证', outline:true,
-      onPreview: src => preview.value = src,
-      onChanged: () => { window.changes++; session?.changed() },
-      onFail: message => window.messages.push(message),
-    }),
-    preview.value && h(ImagePreview, { src:preview.value, onClose: () => preview.value = '' }),
-  ])).mount('#app')
+  function render() {
+    window.ReactDOM.flushSync(() => root.render(h('main', {className:'desk',style:{height:'100%'}},
+      documentState && h(LakePage, {
+        ...documentState, pageId:documentState.key, front:true, ref:component, title:'图片验证', outline:true,
+        onPreview: view => { preview = view; render() },
+        onChanged: () => { window.changes++; session?.changed() },
+        onFail: message => window.messages.push(message),
+      }),
+      preview && h(ImagePreview, { ...preview, onClose: () => { preview = undefined; render() } }),
+    )))
+  }
   window.openPage()
 `
 const images = new Set()
@@ -369,6 +374,8 @@ async function run() {
       await page.evaluate(() => send('paste'))
       const edited = await page.evaluate(() => snapshot())
       assert.equal(countImages(edited.content), 201)
+    } else {
+      await checkReadingScroll(page)
     }
     await page.locator('.outline button').nth(198).click()
     await page.waitForFunction(() => {
@@ -400,8 +407,41 @@ async function run() {
       assert.doesNotMatch(record.content, /blob:|data:image/)
     }
   }
-  console.log('Same-turn paste or drop, immediately inert and flush via useDocument passed')
+  console.log('Same-turn paste or drop, immediately inert and flush via document session passed')
   assert.deepEqual(errors, [])
+}
+
+async function checkReadingScroll(page) {
+  const height = await page.evaluate(async () => {
+    const scroller = document.querySelector('.page-scroll')
+    const before = scroller.scrollHeight
+    const heading = document.querySelectorAll('.lake-root ne-h2')[60]
+    const distance = heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 16
+    for (let i = 1; i <= 48; i++) {
+      scroller.scrollTop = (distance * i) / 48
+      await new Promise(requestAnimationFrame)
+    }
+    return before
+  })
+  const photos = page.locator('.lake-root ne-card[data-card-name="image"]')
+  await photos.nth(60).locator('.ne-image-loaded img').waitFor()
+  assert.deepEqual(await page.locator('.outline .here').allTextContents(), ['文档章节60'])
+  assert.ok(images.size < 30, '阅读快滚仍在请求绝大多数途经图片')
+  assert.equal(await page.locator('.page-scroll').evaluate((node) => node.scrollHeight), height)
+
+  // Reverse with wheel input. An image skipped on the way down must still
+  // load when revisited, and the single active outline marker must follow.
+  const headings = page.locator('.lake-root ne-h2')
+  const here = await headings.nth(60).boundingBox()
+  const earlier = await headings.nth(57).boundingBox()
+  await page.mouse.move(here.x + 50, here.y + 100)
+  await page.mouse.wheel(0, Math.round(earlier.y - here.y))
+  await photos.nth(57).locator('.ne-image-loaded img').waitFor()
+  await page.waitForFunction(
+    () => document.querySelector('.outline .here')?.textContent === '文档章节57',
+  )
+  assert.equal(await page.locator('.outline .here').count(), 1)
+  console.log('Reading scroll, stable image layout, reverse wheel and outline passed')
 }
 
 try {

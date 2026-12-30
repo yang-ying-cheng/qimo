@@ -1,0 +1,78 @@
+* {
+  box-sizing: border-box;
+  -webkit-print-color-adjust: exact;
+}
+body {
+  margin: 0;
+  font: 15px/1.7 -apple-system, "PingFang SC", sans-serif;
+  color: #24282b;
+  overflow-wrap: anywhere;
+  widows: 2;
+  orphans: 2;
+}
+h1, h2, h3, h4, h5, h6, summary {
+  margin: 1.2em 0 .5em;
+  line-height: 1.4;
+  break-after: avoid;
+}
+h1 { font-size: 1.62em; }
+h2 { font-size: 1.4em; }
+h3 { font-size: 1.2em; }
+h4, h5, h6 { font-size: 1em; }
+h1.title {
+  margin: 0 0 1em;
+  padding-bottom: .56em;
+  border-bottom: 1px solid #dfe4e2;
+  font-size: 1.9em;
+}
+p, table, ul, ol, blockquote, pre { margin: .7em 0; }
+ol, ul { padding-left: 1.8em; }
+li p, li > ol, li > ul { margin: .2em 0; }
+a { color: #096b53; }
+.reference { color: #53645f; overflow-wrap: anywhere; }
+img {
+  max-width: 100% !important;
+  max-height: 700pt !important;
+  height: auto !important;
+  object-fit: contain;
+  break-inside: avoid;
+  vertical-align: middle;
+}
+blockquote {
+  border-left: 3px solid #becbc5;
+  padding: 0 1em;
+  color: #535d59;
+}
+.lake-alert {
+  color: inherit;
+  border-radius: 4px;
+  border-color: #80aade;
+  padding: .7em 1em;
+  background: #eff7ff;
+}
+.lake-alert-warning { border-color: #c89739; background: #fff7e4; }
+.lake-alert-success { border-color: #41a678; background: #eefbf4; }
+.lake-alert-error, .lake-alert-danger { border-color: #e17a71; background: #fff3f3; }
+.lake-columns { display: flex; gap: 1em; }
+.lake-column-item { flex: 1 1 auto; min-width: 0; }
+summary { font-weight: 600; }
+mark { background: #fff1a7; }
+hr { border: 0; border-top: 1px solid #dfe4e2; }
+table {
+  width: 100%;
+  max-width: 100%;
+  border-collapse: collapse;
+  font-size: .95em;
+}
+tr { break-inside: avoid; }
+td, th { border: 1px solid #ccd4d1; padding: .35em .6em; vertical-align: top; }
+th { background: #f3f6f5; text-align: left; }
+pre, code {
+  font: .93em/1.55 Menlo, monospace;
+  white-space: pre-wrap;
+  background: #f3f6f5;
+  border-radius: 4px;
+  padding: .1em .2em;
+}
+pre { padding: .8em 1em; }
+pre code { font-size: inherit; padding: 0; }

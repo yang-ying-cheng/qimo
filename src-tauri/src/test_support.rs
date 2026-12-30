@@ -8,6 +8,15 @@ use std::{
 
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
+pub(crate) fn icon_png(size: u32, shade: u8) -> DbResult<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut bytes = Vec::new();
+    let mut writer = png::Encoder::new(&mut bytes, size, size).write_header()?;
+    writer.write_image_data(&vec![shade; (size * size) as usize])?;
+    writer.finish()?;
+    Ok(STANDARD.encode(bytes))
+}
+
 impl Scratch {
     pub(crate) fn new(name: &str) -> DbResult<Self> {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();

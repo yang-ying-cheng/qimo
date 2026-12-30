@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests;
 mod validation;
+pub(crate) use validation::{attachment_id, local_source};
 
 use crate::store::{initialize, version, Database, DbResult};
 use rusqlite::{
@@ -103,10 +104,13 @@ fn restore(
     } else {
         &source
     };
-    progress("正在检查文档和图片引用…");
+    progress("正在检查文档、图片和附件引用…");
     validation::references(ready)?;
+    crate::store::book_icon::verify_all(ready)?;
     progress("正在逐张校验原图…");
     validation::originals(ready)?;
+    progress("正在校验附件…");
+    crate::attachments::verify_all(ready)?;
     snapshot(conn, safety_copy, "正在创建安全副本", progress)
         .map_err(|err| format!("无法创建安全副本，已取消恢复（{err}）"))?;
     copy_database(ready, conn, "正在恢复资料库", progress)
@@ -130,8 +134,9 @@ pub async fn backup_database(app: AppHandle, db: State<'_, Database>) -> Result<
         let progress = |message: &str| {
             let _ = app.emit("qimo-transfer", message);
         };
-        progress("正在检查文档和图片引用…");
+        progress("正在检查文档、图片和附件引用…");
         validation::references(&tx)?;
+        crate::store::book_icon::verify_all(&tx)?;
         snapshot(&tx, &path, "正在备份资料库", &progress)
     })
     .await?;

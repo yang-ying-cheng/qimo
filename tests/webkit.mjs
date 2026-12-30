@@ -22,7 +22,17 @@ export async function serveApp(page, errors, { baseline, entry } = {}) {
       build: { write: false },
       plugins: entry ? [plugin] : [],
     })
-    for (const file of output) files.set('/' + file.fileName, file)
+    for (const file of output) {
+      // Include lazy chunks. Even one component resolving an npm runtime would
+      // ship a second copy alongside Lake's local scripts.
+      if (file.type === 'chunk') {
+        for (const id of Object.keys(file.modules)) {
+          if (/\/node_modules\/(?:react|react-dom|vue|@vue)\//.test(id))
+            throw new Error('Unexpected bundled UI runtime: ' + id)
+        }
+      }
+      files.set('/' + file.fileName, file)
+    }
   }
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url())

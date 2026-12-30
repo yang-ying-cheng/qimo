@@ -1,4 +1,4 @@
-import { watch } from 'vue'
+import { createElement, useSyncExternalStore } from 'react'
 import type { Lake } from './lake'
 import { bindings, byKey, chord, hint, shortcuts } from './shortcuts'
 
@@ -15,13 +15,14 @@ const lakeDefaults = new Map(
 )
 lakeDefaults.set('Cmd+KeyS', 'save')
 
-function insertImage(root: HTMLElement, editor: Lake) {
+export function insertImage(root: HTMLElement, editor: Lake, beforeInsert?: () => boolean) {
   const input = document.createElement('input')
   input.type = 'file'
   input.accept = 'image/*'
   input.multiple = true
   input.onchange = () => {
     if (!root.isConnected || root.closest('[inert]') || !input.files?.length) return
+    if (beforeInsert && !beforeInsert()) return
     editor.emitPluginEvent('insertCardByUI', {
       name: 'image',
       item: { type: 'FileItem', name: 'image' },
@@ -47,12 +48,12 @@ export function bindLakeShortcuts(
       return
 
     const key = chord(event)
-    const item = byKey.value.get(key)
+    const item = byKey.get(key)
     let native = lakeDefaults.get(key)
     // Lake changes the native search key for virtual documents. Keep Cmd+F
     // available alongside the displayed shortcut until search is rebound.
     if (virtual && key === 'Cmd+KeyF') {
-      if (!item && bindings.value.openSearchPanel === 'Cmd+Shift+KeyF') return
+      if (!item && bindings.get().openSearchPanel === 'Cmd+Shift+KeyF') return
       native = 'openSearchPanel'
     }
     if (virtual && key === 'Cmd+Shift+KeyF') native = undefined
@@ -84,26 +85,10 @@ export function bindLakeShortcuts(
   return () => root.removeEventListener('keydown', keydown, true)
 }
 
-declare global {
-  interface Window {
-    React: {
-      createElement(component: (props: { id: string }) => string, props: { id: string }): unknown
-      useSyncExternalStore(
-        subscribe: (notify: () => void) => () => void,
-        read: () => string,
-      ): string
-    }
-  }
-}
-
 // Lake caches toolbar labels when each button mounts. A live label keeps
 // the cached editors and their undo histories intact when a shortcut changes.
-function subscribe(notify: () => void) {
-  return watch(bindings, notify)
-}
-
 function ShortcutHint({ id }: { id: string }) {
-  return window.React.useSyncExternalStore(subscribe, () => hint(id))
+  return useSyncExternalStore(bindings.subscribe, () => hint(id))
 }
 
 let registered = false
@@ -113,8 +98,8 @@ export function registerShortcutHints() {
   const original = descriptor.getTooltip
   descriptor.getTooltip = function (editor, title, name) {
     const tip = original.call(this, editor, title, name)
-    if (tip?.length !== 2 || !Object.hasOwn(bindings.value, name)) return tip
-    return [tip[0], window.React.createElement(ShortcutHint, { id: name })]
+    if (tip?.length !== 2 || !Object.hasOwn(bindings.get(), name)) return tip
+    return [tip[0], createElement(ShortcutHint, { id: name })]
   }
   registered = true
 }

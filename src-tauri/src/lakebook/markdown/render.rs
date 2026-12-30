@@ -1,0 +1,255 @@
+use super::{folders, DbResult, HashMap, Media, Path};
+use crate::{
+    lakebook::content::encode,
+    markdown::{events, html_image},
+};
+use percent_encoding::percent_decode_str;
+use pulldown_cmark::{html, CodeBlockKind, Event, LinkType, Tag, TagEnd};
+use serde_json::json;
+use std::{
+    borrow::Cow,
+    path::{Component, PathBuf},
+};
+use tauri::Url;
+
+enum Target<'a> {
+    Image(Cow<'a, str>),
+    Attachment(String, String),
+    Document(String),
+    Link(String),
+}
+
+fn relative(root: &Path, note: &str, path: &Path) -> Option<String> {
+    let joined = if path.is_absolute() {
+        path.strip_prefix(root).ok()?.to_owned()
+    } else {
+        Path::new(note).parent()?.join(path)
+    };
+    let mut path = PathBuf::new();
+    for item in joined.components() {
+        match item {
+            Component::CurDir => {}
+            Component::ParentDir if path.pop() => {}
+            Component::Normal(name) if !name.as_encoded_bytes().starts_with(b".") => {
+                path.push(name)
+            }
+            _ => return None,
+        }
+    }
+    path.file_name()?;
+    path.into_os_string().into_string().ok()
+}
+
+fn target<'a>(root: &Path, note: &str, src: &'a str, image: bool) -> Option<Target<'a>> {
+    let src = src.trim();
+    if image && src.starts_with("data:image/") {
+        return Some(Target::Image(src.into()));
+    }
+    if !image && src.starts_with('#') {
+        return Some(Target::Link(src.to_owned()));
+    }
+    let url = if src.starts_with("//") {
+        Some(Url::parse(&format!("https:{src}")).ok()?)
+    } else {
+        Url::parse(src).ok()
+    };
+    let path = if let Some(mut url) = url {
+        match url.scheme() {
+            "http" | "https"
+                if url.username().is_empty()
+                    && url.password().is_none()
+                    && url.host_str() != Some("qimo.invalid") =>
+            {
+                return Some(if image {
+                    url.set_fragment(None);
+                    Target::Image(Cow::Owned(url.into()))
+                } else {
+                    Target::Link(url.into())
+                })
+            }
+            "file" => url.to_file_path().ok()?,
+            _ => return None,
+        }
+    } else {
+        let path = src.split(['?', '#']).next().filter(|s| !s.is_empty())?;
+        PathBuf::from(percent_decode_str(path).decode_utf8().ok()?.as_ref())
+    };
+    let path = relative(root, note, &path)?;
+    let file = Path::new(&path);
+    if image {
+        Some(Target::Image(Cow::Owned(path)))
+    } else if folders::is_markdown(file) {
+        Some(Target::Document(path))
+    } else {
+        let name = file.file_name()?.to_str()?.to_owned();
+        Some(Target::Attachment(path, name))
+    }
+}
+
+// Only the shared Markdown parser can emit raw HTML. Its allowed tags are
+// <br> and <img> with escaped src/alt attributes and no scriptable fields.
+pub(super) fn scan(
+    root: &Path,
+    index: usize,
+    note: &str,
+    text: &str,
+    media: &mut Media,
+) -> DbResult<()> {
+    let mut collect = |src: &str, image| -> DbResult<()> {
+        match target(root, note, src, image) {
+            Some(Target::Image(src)) => media.collect_file(root, index, note, &src, None)?,
+            Some(Target::Attachment(path, name)) => {
+                media.collect_file(root, index, note, &path, Some(&name))?
+            }
+            None if image => media.warn(note, "已跳过文件夹外或地址无效的图片"),
+            _ => {}
+        }
+        Ok(())
+    };
+    for event in events(text) {
+        match event {
+            Event::Start(Tag::Image { dest_url, .. }) => collect(&dest_url, true)?,
+            Event::Start(Tag::Link {
+                dest_url,
+                link_type,
+                ..
+            }) if link_type != LinkType::Email => collect(&dest_url, false)?,
+            Event::InlineHtml(raw) => {
+                if let Some((url, _)) = html_image(&raw) {
+                    collect(&url, true)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn image_card<'a>(root: &Path, note: &str, media: &Media, src: &str, alt: &str) -> Event<'a> {
+    if let Some(Target::Image(key)) = target(root, note, src, true) {
+        if let Some(local) = media.local(&key, None).ok().filter(|s| !s.is_empty()) {
+            let value = encode(&json!({"src":local, "status":"done", "title":alt}));
+            return Event::InlineHtml(
+                format!(r#"<card type="inline" name="image" value="{value}"></card>"#).into(),
+            );
+        }
+    }
+    Event::Text(format!("〔图片未导入 {alt}〕").into())
+}
+
+fn caption<'a>(parser: &mut impl Iterator<Item = Event<'a>>, end: TagEnd) -> String {
+    let mut text = String::new();
+    let mut depth = 1;
+    for event in parser {
+        match event {
+            Event::Text(s) | Event::Code(s) => text.push_str(&s),
+            Event::Start(tag) if tag.to_end() == end => depth += 1,
+            Event::End(kind) if kind == end => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
+// Emit ordinary Lake-compatible HTML with native cards for images and code.
+// Links are rebuilt from approved destinations. Markdown source is never HTML.
+pub(super) fn body(
+    root: &Path,
+    note: &str,
+    text: &str,
+    media: &Media,
+    targets: &HashMap<&str, i64>,
+) -> (String, String) {
+    let mut parser = events(text);
+    let mut lake = String::with_capacity(text.len());
+    let mut plain = String::new();
+    let mut linked = false;
+    let rendered = std::iter::from_fn(|| {
+        let event = parser.next()?;
+        Some(match event {
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                let alt = caption(&mut parser, TagEnd::Image);
+                plain.push_str(&alt);
+                image_card(root, note, media, &dest_url, &alt)
+            }
+            Event::InlineHtml(raw) => {
+                if let Some((url, alt)) = html_image(&raw) {
+                    plain.push_str(&alt);
+                    image_card(root, note, media, &url, &alt)
+                } else {
+                    Event::HardBreak
+                }
+            }
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
+                let href = match target(root, note, &dest_url, false) {
+                    Some(Target::Link(href)) => Some(href),
+                    Some(Target::Document(key)) => targets
+                        .get(key.as_str())
+                        .map(|id| format!("https://qimo.invalid/documents/{id}")),
+                    Some(Target::Attachment(path, name)) => media
+                        .local(&path, Some(&name))
+                        .ok()
+                        .filter(|s| !s.is_empty()),
+                    _ => None,
+                };
+                linked = href.is_some();
+                if let Some(href) = href {
+                    Event::Start(Tag::Link {
+                        link_type,
+                        dest_url: href.into(),
+                        title,
+                        id,
+                    })
+                } else {
+                    Event::Text("".into())
+                }
+            }
+            Event::End(TagEnd::Link) if !linked => Event::Text("".into()),
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let mode = match &kind {
+                    CodeBlockKind::Fenced(info) => {
+                        info.split_whitespace().next().unwrap_or("plain")
+                    }
+                    _ => "plain",
+                };
+                let code = caption(&mut parser, TagEnd::CodeBlock);
+                plain.push_str(&code);
+                let value =
+                    encode(&json!({"mode":mode,"code":code.strip_suffix('\n').unwrap_or(&code)}));
+                Event::Html(
+                    format!(r#"<card type="block" name="codeblock" value="{value}"></card>"#)
+                        .into(),
+                )
+            }
+            Event::Rule => {
+                Event::Html(r#"<card type="block" name="hr" value="data:%7B%7D"></card>"#.into())
+            }
+            Event::TaskListMarker(done) => Event::Text(if done { "☑ " } else { "☐ " }.into()),
+            other => {
+                match &other {
+                    Event::Text(s) | Event::Code(s) => plain.push_str(s),
+                    Event::SoftBreak
+                    | Event::HardBreak
+                    | Event::End(
+                        TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell,
+                    ) if !plain.ends_with('\n') => plain.push('\n'),
+                    _ => {}
+                }
+                other
+            }
+        })
+    });
+    html::push_html(&mut lake, rendered);
+    plain.truncate(plain.trim_end_matches('\n').len());
+    (lake, plain)
+}

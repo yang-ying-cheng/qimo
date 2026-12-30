@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::Scratch;
+use crate::test_support::{icon_png, Scratch};
 
 fn fixture() -> DbResult<Connection> {
     let mut conn = Connection::open_in_memory()?;
@@ -9,6 +9,287 @@ fn fixture() -> DbResult<Connection> {
         [],
     )?;
     Ok(conn)
+}
+
+// Search tests inject arbitrary signatures, including false positives.
+fn save(
+    conn: &mut Connection,
+    id: i64,
+    title: &str,
+    content: &str,
+    text: &str,
+    signature: &[u8],
+) -> DbResult<()> {
+    publication::save_draft(conn, id, title, content, text)?;
+    publication::publish(conn, id)?;
+    search::update_index(conn, id, signature)
+}
+
+#[test]
+fn first_draft_is_reopenable_and_only_enters_body_search_on_publish() -> DbResult<()> {
+    let mut conn = fixture()?;
+    let id = publication::create(&mut conn, 1, None)?;
+    let created = publication::created_at(&conn, id)?;
+    assert_eq!(created, Some(Document::get(&conn, id)?.updated_at));
+    let initial = load_body(&conn, id, None, false)?;
+    assert!(!initial.published && initial.has_draft);
+    assert_eq!(initial.content.as_deref(), Some(""));
+
+    publication::save_draft(&mut conn, id, "第一篇", "<p>草稿内容</p>", "草稿内容")?;
+    let reopened = load_body(&conn, id, None, false)?;
+    assert!(!reopened.published && reopened.has_draft);
+    assert_eq!(reopened.content.as_deref(), Some("<p>草稿内容</p>"));
+    assert_eq!(Document::get(&conn, id)?.title, "第一篇");
+    assert!(search::search(&conn, "草稿内容", 0)?.is_empty());
+    assert!(!conn.prepare("SELECT 1 FROM document_body")?.exists([])?);
+
+    publication::publish(&mut conn, id)?;
+    let preview = load_body(&conn, id, reopened.tag, false)?;
+    assert!(preview.published && !preview.has_draft);
+    assert!(preview.content.is_none());
+    assert_eq!(preview.title, "第一篇");
+    assert_eq!(publication::created_at(&conn, id)?, created);
+    assert_eq!(search::search(&conn, "草稿内容", 0)?.len(), 1);
+
+    // Publishing an empty document and repeating a completed update are valid.
+    let blank = publication::create(&mut conn, 1, None)?;
+    assert_eq!(publication::publish(&mut conn, blank)?, Some(blank));
+    assert_eq!(publication::publish(&mut conn, blank)?, None);
+    assert!(publication::is_published(&conn, blank)?);
+    assert!(!conn.prepare("SELECT 1 FROM document_draft")?.exists([])?);
+    Ok(())
+}
+
+#[test]
+fn draft_update_preserves_the_published_snapshot_until_commit() -> DbResult<()> {
+    let mut conn = fixture()?;
+    let id = tree::create(&conn, 1, None)?;
+    conn.execute("UPDATE document SET title='旧标题', updated_at=42", [])?;
+    insert_imported_body(&conn, id, "<p>大海</p>", "大海")?;
+    publication::publish(&mut conn, id)?;
+    assert_eq!(version(&conn)?, 2);
+    let initial = load_body(&conn, id, None, false)?;
+    assert!(initial.published && !initial.has_draft);
+
+    let indexed = publication::save_draft(&mut conn, id, "新标题", "<p>森林</p>", "森林")?;
+    assert_eq!(indexed, None);
+    assert_eq!(version(&conn)?, 5);
+    assert_eq!(publication::created_at(&conn, id)?, None);
+    let draft = load_body(&conn, id, initial.tag, true)?;
+    assert!(draft.published && draft.has_draft);
+    assert_eq!(draft.title, "新标题");
+    assert_eq!(draft.content.as_deref(), Some("<p>森林</p>"));
+    let preview = load_body(&conn, id, draft.tag, false)?;
+    assert!(preview.published && preview.has_draft);
+    assert_eq!(preview.title, "旧标题");
+    assert_eq!(preview.content, initial.content);
+    assert_eq!(Document::get(&conn, id)?.updated_at, 42);
+
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER fail_publish BEFORE DELETE ON document_draft
+         BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+    )?;
+    assert!(publication::publish(&mut conn, id).is_err());
+    assert_eq!(Document::get(&conn, id)?.title, "旧标题");
+    assert_eq!(load_body(&conn, id, None, false)?.content, initial.content);
+    assert_eq!(load_body(&conn, id, None, true)?.content, draft.content);
+    assert_eq!(search::search(&conn, "大海", 0)?.len(), 1);
+    assert!(search::search(&conn, "森林", 0)?.is_empty());
+    conn.execute_batch("DROP TRIGGER fail_publish")?;
+
+    publication::publish(&mut conn, id)?;
+    assert_eq!(Document::get(&conn, id)?.title, "新标题");
+    assert_eq!(load_body(&conn, id, None, false)?.content, draft.content);
+    assert!(search::search(&conn, "大海", 0)?.is_empty());
+    assert_eq!(search::search(&conn, "森林", 0)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn shared_body_tag_still_returns_the_requested_versions_title() -> DbResult<()> {
+    let mut conn = fixture()?;
+    conn.execute_batch(crate::attachments::SCHEMA)?;
+    let id = tree::create(&conn, 1, None)?;
+    insert_imported_body(&conn, id, "不变", "不变")?;
+    let original = load_body(&conn, id, None, false)?;
+    publication::save_draft(&mut conn, id, "仅改标题", "不变", "不变")?;
+    assert_eq!(version(&conn)?, 5);
+    let draft = load_body(&conn, id, original.tag, true)?;
+    assert!(draft.content.is_none() && draft.has_draft);
+    assert_eq!(draft.title, "仅改标题");
+    let published = load_body(&conn, id, draft.tag, false)?;
+    assert!(published.content.is_none() && published.has_draft);
+    assert_eq!(published.title, original.title);
+    Ok(())
+}
+
+#[test]
+fn drafts_follow_explicit_rename_trash_restore_and_permanent_deletion() -> DbResult<()> {
+    let mut conn = fixture()?;
+    let id = publication::create(&mut conn, 1, None)?;
+    publication::publish(&mut conn, id)?;
+    publication::save_draft(&mut conn, id, "原名", "编辑中", "编辑中")?;
+    publication::rename(&mut conn, id, "目录改名")?;
+    tree::trash(&conn, id)?;
+    assert!(publication::save_draft(&mut conn, id, "迟到", "", "").is_err());
+    assert!(publication::publish(&mut conn, id).is_err());
+    assert!(load_body(&conn, id, None, true).is_err());
+
+    tree::restore(&mut conn, id)?;
+    let draft = load_body(&conn, id, None, true)?;
+    assert_eq!(draft.title, "目录改名");
+    assert_eq!(draft.content.as_deref(), Some("编辑中"));
+    assert_eq!(load_body(&conn, id, None, false)?.title, "目录改名");
+    tree::trash(&conn, id)?;
+    conn.execute("DELETE FROM document WHERE trash_root_id=?", [id])?;
+    assert!(!conn.prepare("SELECT 1 FROM document_draft")?.exists([])?);
+    assert!(!conn
+        .prepare("SELECT 1 FROM document_publication")?
+        .exists([])?);
+    Ok(())
+}
+
+#[test]
+fn pooled_readers_see_drafts_after_lazy_upgrade_and_reopening() -> DbResult<()> {
+    let scratch = Scratch::new("draft-pool")?;
+    let path = scratch.0.join("library.db");
+    let db = Database::open(&path)?;
+    let base = db.write_blocking(|conn| insert_book(conn, "笔记"))?;
+    for _ in 0..2 {
+        assert!(!db.read_blocking(|conn| Ok(publication::installed(conn)?))?);
+    }
+    let id = db.write_blocking(|conn| publication::create(conn, base, None))?;
+    db.write_blocking(|conn| publication::save_draft(conn, id, "草稿", "正文", "正文"))?;
+    for _ in 0..2 {
+        let body = db.read_blocking(|conn| load_body(conn, id, None, false))?;
+        assert!(!body.published && body.has_draft);
+        assert_eq!(body.content.as_deref(), Some("正文"));
+    }
+    drop(db);
+    let reopened = Database::open(&path)?;
+    let body = reopened.read_blocking(|conn| load_body(conn, id, None, false))?;
+    assert!(!body.published && body.has_draft);
+    assert_eq!(body.title, "草稿");
+    Ok(())
+}
+
+#[test]
+fn workspace_marks_live_documents_for_each_book_without_switching() -> DbResult<()> {
+    let mut db = fixture()?;
+    let root = tree::create(&db, 2, None)?;
+    tree::create(&db, 2, Some(root))?;
+
+    let view = workspace(&db, Some(1), None)?;
+    assert!(view.docs.is_empty());
+    assert!(!view.books[0].has_documents);
+    assert!(view.books[1].has_documents);
+
+    tree::trash(&db, root)?;
+    assert!(!workspace(&db, Some(1), None)?.books[1].has_documents);
+    tree::restore(&mut db, root)?;
+    assert!(workspace(&db, Some(1), None)?.books[1].has_documents);
+    Ok(())
+}
+
+#[test]
+fn book_icons_are_lazy_and_workspace_only_returns_presence() -> DbResult<()> {
+    let mut db = fixture()?;
+    let doc = tree::create(&db, 1, None)?;
+    db.execute(
+        "UPDATE document SET updated_at=1766000000123 WHERE id=?",
+        [doc],
+    )?;
+    assert_eq!(book_icon::load(&db, 1)?, None);
+    book_icon::save(&mut db, 1, None)?;
+    let first = icon_png(128, 10)?;
+    assert!(book_icon::save(&mut db, 99, Some(&first)).is_err());
+    assert_eq!(version(&db)?, 2);
+    assert!(!workspace(&db, None, None)?.books[0].has_icon);
+
+    book_icon::save(&mut db, 1, Some(&first))?;
+    assert_eq!(version(&db)?, 4);
+    let data = serde_json::to_value(workspace(&db, Some(1), None)?)?;
+    assert_eq!(
+        data["books"][0],
+        serde_json::json!({"id":1, "name":"工作", "hasIcon":true, "hasDocuments":true})
+    );
+    assert_eq!(data["books"][1]["hasIcon"], false);
+    assert_eq!(data["books"][1]["hasDocuments"], false);
+    assert_eq!(data["docs"][0]["updatedAt"], 1766000000123_i64);
+    assert_eq!(book_icon::load(&db, 1)?.as_deref(), Some(first.as_str()));
+
+    let second = icon_png(128, 20)?;
+    book_icon::save(&mut db, 1, Some(&second))?;
+    assert_eq!(book_icon::load(&db, 1)?.as_deref(), Some(second.as_str()));
+    book_icon::save(&mut db, 1, None)?;
+    assert_eq!(book_icon::load(&db, 1)?, None);
+    assert!(!workspace(&db, None, None)?.books[0].has_icon);
+    book_icon::save(&mut db, 2, Some(&first))?;
+    db.execute("DELETE FROM knowledge_base WHERE id=2", [])?;
+    assert!(!db.prepare("SELECT 1 FROM book_icon")?.exists([])?);
+    Ok(())
+}
+
+#[test]
+fn pooled_readers_see_the_first_custom_icon_without_reopening() -> DbResult<()> {
+    let scratch = Scratch::new("book-icon-pool")?;
+    let db = Database::open(&scratch.0.join("library.db"))?;
+    let base_id = db.write_blocking(|conn| insert_book(conn, "笔记"))?;
+    for _ in 0..2 {
+        db.read_blocking(|conn| {
+            assert!(!workspace(conn, Some(base_id), None)?.books[0].has_icon);
+            Ok(())
+        })?;
+    }
+    let icon = icon_png(128, 32)?;
+    db.write_blocking(|conn| book_icon::save(conn, base_id, Some(&icon)))?;
+    let saved = db.read_blocking(|conn| book_icon::load(conn, base_id))?;
+    assert!(saved.as_ref() == Some(&icon));
+    db.read_blocking(|conn| {
+        assert!(workspace(conn, Some(base_id), None)?.books[0].has_icon);
+        Ok(())
+    })
+}
+
+#[test]
+fn book_icon_validation_preserves_previous_bytes() -> DbResult<()> {
+    let mut db = fixture()?;
+    let valid = icon_png(128, 32)?;
+    book_icon::save(&mut db, 1, Some(&valid))?;
+    for bad in [
+        "not base64".to_owned(),
+        "AAAA".to_owned(),
+        format!("data:image/png;base64,{valid}"),
+        valid[..valid.len() - 12].to_owned(),
+        icon_png(129, 1)?,
+        "A".repeat(180_000),
+    ] {
+        assert!(book_icon::save(&mut db, 1, Some(&bad)).is_err());
+    }
+    assert_eq!(book_icon::load(&db, 1)?, Some(valid));
+    Ok(())
+}
+
+#[test]
+fn book_icons_preserve_attachments_and_allow_imports_under_v4() -> DbResult<()> {
+    let scratch = Scratch::new("book-icons")?;
+    let file = scratch.0.join("fixture");
+    let path = scratch.0.join("library.db");
+    let mut db = Connection::open(&path)?;
+    initialize(&mut db)?;
+    let base = insert_book(&db, "测试")?;
+    std::fs::write(&file, b"attachment")?;
+    let id = crate::attachments::store(&db, "a", &file)?;
+    assert_eq!(version(&db)?, 3);
+    let icon = icon_png(128, 123)?;
+    book_icon::save(&mut db, base, Some(&icon))?;
+    drop(db);
+    let reopened = Database::import_connection(&path)?;
+    assert_eq!(version(&reopened)?, 4);
+    assert_eq!(book_icon::load(&reopened, base)?, Some(icon));
+    assert_eq!(crate::attachments::store(&reopened, "b", &file)?, id);
+    crate::attachments::verify_all(&reopened)?;
+    Ok(())
 }
 
 #[test]
@@ -68,6 +349,23 @@ fn migration_preserves_names_ids_lake_and_unmodified_image_pages() -> DbResult<(
     assert_eq!(found[0].path, "老师 / 教学");
     assert_eq!(found[0].doc.id, 57);
     assert!(tree::create(&conn, 4, None)? > 300);
+    Ok(())
+}
+
+#[test]
+fn only_unvisited_books_smaller_than_a_page_expand_on_first_open() -> DbResult<()> {
+    let conn = fixture()?;
+    let root = tree::create(&conn, 1, None)?;
+    let leaf = tree::create(&conn, 1, Some(root))?;
+    let view = || workspace(&conn, Some(1), Some(leaf));
+    assert_eq!(view()?.initial_children.unwrap()[0].id, leaf);
+    record_open(&conn, leaf)?;
+    assert!(view()?.initial_children.is_none());
+    conn.execute("UPDATE document SET last_opened_at=NULL WHERE id=?", [leaf])?;
+    for _ in 2..TREE_PAGE_SIZE {
+        tree::create(&conn, 1, Some(root))?;
+    }
+    assert!(view()?.initial_children.is_none());
     Ok(())
 }
 
@@ -349,16 +647,20 @@ fn superseded_search_stops_its_scan_and_yields_the_reader() -> DbResult<()> {
 fn unchanged_body_omits_payload_only_after_checking_current_sqlite_text() -> DbResult<()> {
     let mut conn = fixture()?;
     let id = tree::create(&conn, 1, None)?;
-    let empty = load_body(&conn, id, None)?;
+    let empty = load_body(&conn, id, None, false)?;
     assert_eq!(empty.content.as_deref(), Some(""));
-    assert!(load_body(&conn, id, empty.tag.clone())?.content.is_none());
+    assert!(load_body(&conn, id, empty.tag.clone(), false)?
+        .content
+        .is_none());
     let text = "新正文";
     save(&mut conn, id, "同名", text, text, &search::signature(text))?;
-    let changed = load_body(&conn, id, empty.tag)?;
+    let changed = load_body(&conn, id, empty.tag, false)?;
     assert_eq!(changed.content.as_deref(), Some(text));
-    assert!(load_body(&conn, id, changed.tag.clone())?.content.is_none());
+    assert!(load_body(&conn, id, changed.tag.clone(), false)?
+        .content
+        .is_none());
     tree::trash(&conn, id)?;
-    assert!(load_body(&conn, id, changed.tag).is_err());
+    assert!(load_body(&conn, id, changed.tag, false).is_err());
     assert!(content_tag(&"a".repeat(2 * 1024 * 1024 + 1)).is_none());
     Ok(())
 }
@@ -369,8 +671,8 @@ fn discarded_reads_do_not_change_recents_or_update_modification_times() -> DbRes
     let a = tree::create(&conn, 1, None)?;
     let b = tree::create(&conn, 2, None)?;
     conn.execute("UPDATE document SET updated_at=10", [])?;
-    load_body(&conn, a, None)?;
-    load_body(&conn, b, None)?;
+    load_body(&conn, a, None, false)?;
+    load_body(&conn, b, None, false)?;
     assert!(listings(&conn, false, 0)?.is_empty());
     record_open(&conn, b)?;
     assert_eq!(listings(&conn, false, 0)?.len(), 1);
@@ -383,7 +685,7 @@ fn discarded_reads_do_not_change_recents_or_update_modification_times() -> DbRes
         .prepare("SELECT 1 FROM document WHERE updated_at!=10")?
         .exists([])?);
     tree::trash(&conn, a)?;
-    assert!(load_body(&conn, a, None).is_err());
+    assert!(load_body(&conn, a, None, false).is_err());
     assert!(record_open(&conn, a).is_err());
     assert_eq!(workspace(&conn, None, None)?.active_id, Some(b));
     Ok(())
@@ -517,6 +819,31 @@ fn memory_filter_follows_save_rename_create_trash_and_restore() -> DbResult<()> 
     assert!(find(&conn, "新标题")?.is_empty());
     cache.clear();
     assert_eq!(cache.bytes(), 0);
+    Ok(())
+}
+
+#[test]
+fn private_autosaves_do_not_evict_the_published_search_filter() -> DbResult<()> {
+    let mut conn = fixture()?;
+    let mut ids = Vec::new();
+    for _ in 0..300 {
+        ids.push(tree::create(&conn, 1, None)?);
+    }
+    let cache = search::Cache::default();
+    cache.warm(&conn)?;
+    let memory = cache.bytes();
+    assert!(memory > 0);
+    for &id in &ids {
+        cache.edit(|| publication::save_draft(&mut conn, id, "草稿", "新正文", "新正文"))?;
+    }
+    assert!(!cache.needs_build());
+    assert_eq!(cache.bytes(), memory);
+    let search = |conn: &Connection| search::cached_page(conn, "新正文", 0, || false, &cache);
+    assert!(search(&conn)?.is_empty());
+    cache.edit(|| publication::publish(&mut conn, ids[0]))?;
+    let hits = search(&conn)?;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].doc.id, ids[0]);
     Ok(())
 }
 

@@ -1,0 +1,121 @@
+.library .shelf-export > button[aria-expanded='true'] {
+  background: var(--hover);
+}
+.library .shelf-export > button svg:last-child {
+  margin-left: auto;
+  width: 14px;
+}
+.library .shelf-export > button[aria-expanded='true']::after {
+  content: '';
+  position: absolute;
+  left: calc(100% - 5px);
+  width: 11px;
+  height: 32px;
+}
+.library .popup.export-options {
+  left: calc(100% + 5px);
+  right: auto;
+  top: -1px;
+  width: 162px;
+  max-height: none;
+}
+.export-dialog .name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.export-dialog .source {
+  margin-top: 6px;
+}
+.export-progress header,
+.export-progress .export-target {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.export-progress header {
+  height: 28px;
+}
+.export-progress header button {
+  margin-right: -7px;
+  color: var(--muted);
+}
+.export-progress .export-target {
+  margin-top: 18px;
+}
+.export-progress .name {
+  margin-top: 0;
+}
+.export-progress .export-target span {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+.export-progress .stage span:last-child:not(:only-child) {
+  color: var(--accent);
+  font-weight: 550;
+}
+.export-progress .source {
+  margin-top: 16px;
+  color: var(--ink);
+}
+.export-progress footer .small-button {
+  border: 1px solid var(--line);
+  padding: 0 14px;
+}
+.export-dialog fieldset {
+  padding: 0;
+  border: 0;
+  margin: 20px 0 0;
+}
+.export-dialog legend {
+  font: inherit;
+  font-weight: 550;
+  padding: 0;
+  margin-bottom: 8px;
+}
+.export-dialog label {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  gap: 10px;
+}
+.export-dialog label + label {
+  margin-top: 7px;
+}
+.export-dialog label:hover {
+  background: var(--hover);
+}
+.export-dialog label:has(:checked) {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+.export-dialog input[type='radio'] {
+  margin: 0;
+  padding: 0;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  accent-color: var(--accent);
+}
+.export-dialog input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.export-dialog small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.export-dialog .stage span + span {
+  flex: none;
+}
+.export-dialog [role='alert'] {
+  color: #dc4a47;
+  margin-top: 12px;
+  font-size: 13px;
+}

@@ -1,5 +1,7 @@
-import { createApp } from 'vue'
-import App from './App.vue'
+import { createElement } from 'react'
+import App from './App'
 import './workspace.css'
 
-createApp(App).mount('#app')
+const root = window.ReactDOM.createRoot(document.getElementById('app')!)
+// Start the first local read in the same turn as the initial mount.
+window.ReactDOM.flushSync(() => root.render(createElement(App)))

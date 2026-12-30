@@ -2,11 +2,12 @@ use std::collections::{HashMap, HashSet};
 use tauri::menu::{Menu, MenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
-const DEFAULT_SHORTCUTS: [(&str, &str); 13] = [
+const DEFAULT_SHORTCUTS: [(&str, &str); 14] = [
     ("settings", "Cmd+Comma"),
     ("new-document", "Cmd+N"),
     ("new-book", "Cmd+Shift+N"),
     ("save", "Cmd+S"),
+    ("publish", "Cmd+R"),
     ("search", "Cmd+K"),
     ("sidebar", "Cmd+Shift+L"),
     ("outline", "Cmd+Shift+O"),
@@ -176,8 +177,11 @@ fn build_menu(app: &AppHandle, shortcuts: &HashMap<&str, &str>) -> tauri::Result
     let file = SubmenuBuilder::new(app, "文件")
         .item(&command("new-document", "新建文档")?)
         .item(&command("new-book", "新建知识库…")?)
+        .text("open-folder", "打开文件夹…")
+        .text("import-folder", "导入文件夹…")
         .separator()
         .item(&command("save", "保存")?)
+        .item(&command("publish", "发布或更新文档")?)
         .item(&command("backup", "备份数据…")?)
         .item(&command("restore", "从备份恢复…")?)
         .separator()
@@ -237,7 +241,7 @@ mod tests {
     #[test]
     fn full_snapshot_clears_missing_or_empty_shortcuts() {
         let defaults = bindings(DEFAULT_SHORTCUTS);
-        assert_eq!(validate_bindings(&defaults).unwrap().len(), 9);
+        assert_eq!(validate_bindings(&defaults).unwrap().len(), 10);
         assert!(validate_bindings(&HashMap::new()).unwrap().is_empty());
 
         let custom = bindings([("search", ""), ("trash", "Ctrl+Alt+Digit1")]);

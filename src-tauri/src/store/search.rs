@@ -73,8 +73,13 @@ pub(super) fn signature(text: &str) -> Vec<u8> {
 
 pub(super) fn update_index(conn: &Connection, id: i64, bytes: &[u8]) -> DbResult<()> {
     conn.execute("DELETE FROM document_search WHERE document_id = ?", [id])?;
+    insert_index(conn, id, bytes)
+}
+
+pub(super) fn insert_index(conn: &Connection, id: i64, bytes: &[u8]) -> DbResult<()> {
     if !bytes.is_empty() {
-        conn.execute(INSERT_SIGNATURE, params![id, bytes])?;
+        conn.prepare_cached(INSERT_SIGNATURE)?
+            .execute(params![id, bytes])?;
     }
     Ok(())
 }

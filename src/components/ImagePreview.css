@@ -1,0 +1,98 @@
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 5000;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  outline: none;
+  color: white;
+  background: #101115e8;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.lightbox .image-frame {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  overflow: hidden;
+  visibility: hidden;
+}
+.lightbox .image-plane {
+  position: absolute;
+}
+.lightbox .image-frame.loaded,
+.lightbox .tile.loaded {
+  visibility: visible;
+}
+.lightbox .tile {
+  position: absolute;
+  left: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+.lightbox .tile-error {
+  position: absolute;
+  top: 24px;
+  background: #15171cdc;
+  border-radius: 8px;
+  padding-inline: 12px;
+}
+.lightbox img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  cursor: grab;
+  touch-action: none;
+  background: repeating-conic-gradient(#dedede 0 25%, #fff 0 50%) 0 0 / 20px 20px;
+}
+.lightbox img:active {
+  cursor: grabbing;
+}
+.lightbox .controls,
+.lightbox .exit {
+  position: absolute;
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 10px;
+}
+.lightbox .exit {
+  right: 24px;
+  top: 24px;
+}
+.lightbox .controls {
+  bottom: 24px;
+  display: flex;
+  align-items: center;
+  padding: 3px;
+}
+.lightbox button {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.lightbox button:hover {
+  background: var(--hover);
+}
+.lightbox button:disabled {
+  opacity: 0.55;
+}
+.lightbox .percent {
+  width: 56px;
+  font-variant-numeric: tabular-nums;
+}
+.lightbox .text {
+  width: auto;
+  padding-inline: 12px;
+}
+.lightbox svg {
+  width: 18px;
+}

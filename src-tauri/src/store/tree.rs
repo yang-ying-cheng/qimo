@@ -79,6 +79,32 @@ pub(super) fn children(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+// Both queries use partial indexes. A full page falls back to normal paging,
+// even for a book with a single root and hundreds of thousands of children.
+pub(super) fn initial_children(
+    conn: &Connection,
+    base: i64,
+    roots: &[Document],
+) -> DbResult<Option<Vec<Document>>> {
+    if roots.len() >= TREE_PAGE_SIZE || !roots.iter().any(|d| d.has_children) {
+        return Ok(None);
+    }
+    if conn.prepare_cached(
+        "SELECT 1 FROM document WHERE base_id=? AND deleted_at IS NULL AND last_opened_at IS NOT NULL"
+    )?.exists([base])? {
+        return Ok(None);
+    }
+    let remaining = TREE_PAGE_SIZE - roots.len();
+    let mut stmt = conn.prepare_cached(&format!(
+        "{DOCUMENTS} WHERE d.base_id=? AND d.parent_id IS NOT NULL AND d.deleted_at IS NULL
+         ORDER BY d.parent_id,d.sort_order,d.id LIMIT ?"
+    ))?;
+    let rows = stmt
+        .query_map(params![base, remaining], Document::decode)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((rows.len() < remaining).then_some(rows))
+}
+
 fn sibling_order(conn: &Connection, base: i64, parent: Option<i64>, id: i64) -> DbResult<i64> {
     conn.query_row(
         "SELECT sort_order FROM document
@@ -167,15 +193,43 @@ pub(super) fn move_branch(
     before: Option<i64>,
     after: Option<i64>,
 ) -> DbResult<()> {
+    move_to(conn, id, None, parent, before, after)
+}
+
+pub(super) fn relocate(
+    conn: &mut Connection,
+    id: i64,
+    base: i64,
+    parent: Option<i64>,
+) -> DbResult<()> {
+    move_to(conn, id, Some(base), parent, None, None)
+}
+
+fn move_to(
+    conn: &mut Connection,
+    id: i64,
+    target_base: Option<i64>,
+    parent: Option<i64>,
+    before: Option<i64>,
+    after: Option<i64>,
+) -> DbResult<()> {
     if before.is_some() && after.is_some() || Some(id) == before || Some(id) == after {
         return Err("无效的目标位置".into());
     }
     let tx = conn.transaction()?;
-    let base: i64 = tx.query_row(
+    let source: i64 = tx.query_row(
         "SELECT base_id FROM document WHERE id=? AND deleted_at IS NULL",
         [id],
         |r| r.get(0),
     )?;
+    let base = target_base.unwrap_or(source);
+    if source != base
+        && !tx
+            .prepare("SELECT 1 FROM knowledge_base WHERE id=?")?
+            .exists([base])?
+    {
+        return Err("目标知识库不存在".into());
+    }
     check_parent(&tx, base, parent)?;
     let cycle = tx
         .prepare_cached(&format!("{PARENTS} SELECT 1 FROM parents WHERE id=?2"))?
@@ -197,6 +251,21 @@ pub(super) fn move_branch(
             insertion_order(&tx, id, base, parent, before, after)?.ok_or("无法计算目标位置")?
         }
     };
+    if source != base {
+        // Keep independently trashed branches in their original book. Detach
+        // their roots from moving parents to avoid cross-book parent links.
+        tx.execute(
+            &format!(
+                "{BRANCH} UPDATE document SET parent_id=NULL
+                 WHERE parent_id IN (SELECT id FROM branch) AND deleted_at IS NOT NULL"
+            ),
+            [id],
+        )?;
+        tx.execute(
+            &format!("{BRANCH} UPDATE document SET base_id=?2 WHERE id IN (SELECT id FROM branch)"),
+            params![id, base],
+        )?;
+    }
     tx.execute(
         "UPDATE document SET parent_id=?,sort_order=? WHERE id=?",
         params![parent, order, id],
@@ -244,7 +313,7 @@ pub(super) fn restore(conn: &mut Connection, id: i64) -> DbResult<bool> {
     let displaced: bool = tx
         .query_row(
             "SELECT trash_parent_id IS NOT NULL AND NOT EXISTS(
-             SELECT 1 FROM document p WHERE p.id=d.trash_parent_id AND p.deleted_at IS NULL
+             SELECT 1 FROM document p WHERE p.id=d.trash_parent_id AND p.base_id=d.base_id AND p.deleted_at IS NULL
          ) FROM document d WHERE d.id=? AND d.trash_root_id=d.id AND d.deleted_at IS NOT NULL",
             [id],
             |r| r.get(0),
@@ -252,7 +321,7 @@ pub(super) fn restore(conn: &mut Connection, id: i64) -> DbResult<bool> {
         .optional()?
         .ok_or("回收站中找不到此分支，请刷新后重试")?;
     require_change(tx.execute(
-        "UPDATE document SET parent_id=CASE WHEN id=?1 AND ?2 THEN NULL ELSE parent_id END,
+        "UPDATE document SET parent_id=CASE WHEN id!=?1 THEN parent_id WHEN ?2 THEN NULL ELSE trash_parent_id END,
                 deleted_at=NULL,trash_root_id=NULL,trash_parent_id=NULL
          WHERE trash_root_id=?1",
         params![id, displaced],

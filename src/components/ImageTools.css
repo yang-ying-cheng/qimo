@@ -1,0 +1,274 @@
+.image-tools {
+  visibility: hidden;
+  color: var(--ink);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.image-toolbar,
+.image-quick,
+.image-popup {
+  position: fixed;
+  z-index: 1120;
+  line-height: 1;
+  border-radius: 6px;
+  background: var(--paper);
+  box-sizing: border-box;
+}
+.image-toolbar,
+.image-popup {
+  border: 1px solid var(--line);
+  box-shadow:
+    0 3px 14px #161c2910,
+    0 1px 3px #161c2906;
+  padding: 5px;
+}
+.image-toolbar,
+.image-quick,
+.image-popup footer,
+.image-popup .fields,
+.image-popup .presets,
+:is(.image-toolbar, .image-quick, .image-popup) button {
+  display: flex;
+  align-items: center;
+}
+:is(.image-toolbar, .image-quick, .image-popup) button {
+  justify-content: center;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  font: inherit;
+  gap: 4px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+:is(.image-toolbar, .image-quick, .image-popup) button:is(:hover, [aria-expanded='true']) {
+  background: var(--hover);
+}
+:is(.image-toolbar, .image-quick, .image-popup) button.applied,
+.image-popup .check {
+  color: var(--accent);
+}
+.image-toolbar button[aria-pressed='true'] {
+  background: var(--hover);
+}
+.image-toolbar button {
+  position: relative;
+  height: 28px;
+  padding: 0 6px;
+}
+.image-toolbar {
+  padding: 6px 10px;
+  border-radius: 4px;
+  gap: 1px;
+}
+.image-toolbar button[data-tip]:is(:hover, :focus-visible)::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 8px;
+  color: white;
+  font-size: 12px;
+  border-radius: 5px;
+  background: #000b;
+  box-shadow: 0 3px 12px #0002;
+  pointer-events: none;
+  animation: image-hint 120ms 280ms both;
+}
+@keyframes image-hint {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.image-toolbar .link-icon {
+  transform: rotate(-45deg);
+}
+:is(.image-toolbar, .image-quick, .image-popup) button svg[viewBox='0 0 16 16'] {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.35;
+}
+:is(.image-toolbar, .image-quick, .image-popup) button svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.8;
+}
+:is(.image-toolbar, .image-quick, .image-popup) button .arrow {
+  color: var(--muted);
+  width: 13px;
+  margin-left: -3px;
+}
+:is(.image-toolbar, .image-quick, .image-popup) i {
+  height: 15px;
+  width: 1px;
+  background: var(--line);
+  margin: 0 4px;
+}
+.image-quick:not(.shown, :hover, :focus-within) {
+  opacity: 0;
+}
+.image-quick {
+  background: #24272dac;
+  color: white;
+  overflow: hidden;
+  border-radius: 8px;
+}
+.image-quick button {
+  height: 28px;
+  min-width: 32px;
+}
+.image-quick button:is(:hover, [aria-expanded='true']) {
+  background: #ffffff24;
+}
+.image-quick svg {
+  width: 15px;
+  height: 15px;
+}
+.image-quick i {
+  background: #ffffff26;
+  margin: 0 1px;
+}
+.image-popup {
+  z-index: 1121;
+  padding: 4px 0;
+  min-width: 144px;
+  border-radius: 8px;
+  color: var(--ink);
+}
+.image-popup > button {
+  width: calc(100% - 8px);
+  height: 34px;
+  margin-inline: 4px;
+  justify-content: flex-start;
+  gap: 9px;
+  padding: 0 10px;
+}
+.image-popup.style {
+  min-width: 106px;
+}
+.image-popup.style button {
+  position: relative;
+  height: 42px;
+  padding-left: 26px;
+}
+.image-popup.style button svg {
+  position: absolute;
+  left: 5px;
+}
+.image-popup.batch {
+  min-width: 168px;
+}
+.image-popup.batch button {
+  padding-left: 16px;
+  height: 32px;
+}
+.image-popup .check {
+  margin-left: auto;
+}
+.image-popup .error {
+  color: #de4d43;
+}
+.image-popup.size,
+.image-popup.link {
+  padding: 16px;
+}
+.image-popup.size form {
+  width: 228px;
+}
+.image-popup.link form {
+  width: 310px;
+}
+.image-popup .fields {
+  gap: 12px;
+}
+.image-popup label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.image-popup input:not([type='checkbox']) {
+  width: 100%;
+  min-width: 0;
+  padding: 0 12px;
+  height: 32px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: 0;
+  box-sizing: border-box;
+}
+.image-popup input[type='number'] {
+  height: 24px;
+}
+.image-popup input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.image-popup input:not([type='checkbox']):focus {
+  border-color: var(--accent);
+}
+.image-popup input::placeholder {
+  color: var(--muted);
+  opacity: 0.55;
+}
+.image-popup.link label,
+.image-popup .presets {
+  margin-top: 16px;
+}
+.image-popup.link label {
+  cursor: pointer;
+}
+.image-popup input[type='checkbox'] {
+  accent-color: var(--accent);
+  margin: 0;
+  width: 16px;
+  height: 16px;
+}
+.image-popup .presets {
+  background: var(--hover);
+  border-radius: 6px;
+}
+.image-popup .presets button {
+  height: 32px;
+  flex: 1;
+  position: relative;
+  border-radius: 6px;
+}
+.image-popup .presets button[aria-pressed='true'] {
+  box-shadow:
+    inset 0 0 0 2px var(--hover),
+    0 0 0 1px var(--line);
+  background: var(--paper);
+}
+.image-popup .presets button[aria-pressed='false'] + button[aria-pressed='false']::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  height: 16px;
+  width: 1px;
+  background: var(--ink);
+  opacity: 0.14;
+}
+.image-popup footer {
+  margin-top: 12px;
+  gap: 4px;
+  font-size: 13px;
+}
+.image-popup form .error {
+  font-size: 12px;
+  margin-top: 10px;
+}

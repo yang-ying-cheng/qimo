@@ -1,4 +1,4 @@
-import { computed, shallowRef } from 'vue'
+import { externalStore } from './externalStore'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 
 export interface Shortcut {
@@ -23,6 +23,8 @@ const application = group('应用', [
   ['new-document', '新建文档', 'Cmd+KeyN'],
   ['new-book', '新建知识库', 'Cmd+Shift+KeyN'],
   ['save', '保存', 'Cmd+KeyS'],
+  ['edit-document', '预览时编辑文档', 'KeyE'],
+  ['publish', '发布或更新文档', 'Cmd+KeyR'],
   ['sidebar', '切换侧栏', 'Cmd+Shift+KeyL'],
   ['outline', '切换大纲', 'Cmd+Shift+KeyO'],
   ['reading', '切换编辑与阅读', 'Cmd+Shift+KeyE'],
@@ -149,8 +151,11 @@ export function keyParts(key: string) {
   ]
 }
 
-export function chord(event: KeyboardEvent) {
-  if (!event.metaKey && !event.ctrlKey) return ''
+export function chord(event: KeyboardEvent, singleLetter = false) {
+  if (!event.metaKey && !event.ctrlKey)
+    return singleLetter && !event.shiftKey && !event.altKey && /^Key[A-Z]$/.test(event.code)
+      ? event.code
+      : ''
   return [
     event.metaKey && 'Cmd',
     event.ctrlKey && 'Ctrl',
@@ -162,7 +167,8 @@ export function chord(event: KeyboardEvent) {
     .join('+')
 }
 
-function invalid(key: string) {
+function invalid(key: string, id: string) {
+  if (id === 'edit-document' && /^Key[A-Z]$/.test(key)) return false
   const code = key.split('+').at(-1)!
   return (
     !/^(Cmd\+(Ctrl\+)?|Ctrl\+)(Alt\+)?(Shift\+)?\w+$/.test(key) ||
@@ -173,11 +179,14 @@ function invalid(key: string) {
 function load(): Bindings {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) || '{}')
+    // Keep an existing custom Cmd+R when upgrading from a version without Publish.
     const values = { ...defaults }
+    if (!Object.hasOwn(saved, 'publish') && Object.values(saved).includes(defaults.publish))
+      values.publish = ''
     const used = new Set(reserved)
     for (const item of shortcuts) {
-      const key = !item.fixed && Object.hasOwn(saved, item.id) ? saved[item.id] : item.key
-      if (typeof key !== 'string' || (key && (invalid(key) || used.has(key)))) return defaults
+      const key = !item.fixed && Object.hasOwn(saved, item.id) ? saved[item.id] : values[item.id]
+      if (typeof key !== 'string' || (key && (invalid(key, item.id) || used.has(key)))) return defaults
       values[item.id] = key
       if (key) used.add(key)
     }
@@ -187,54 +196,61 @@ function load(): Bindings {
   }
 }
 
-export const bindings = shallowRef(load())
-export const recording = shallowRef<((event: KeyboardEvent) => void) | null>(null)
-export const byKey = computed(
-  () =>
-    new Map(
-      shortcuts
-        .filter((item) => bindings.value[item.id])
-        .map((item) => [bindings.value[item.id], item]),
-    ),
-)
+export const bindings = externalStore(load())
+export const useBindings = bindings.useValue
+type Recorder = (event: KeyboardEvent) => void
+export let recording: Recorder | null = null
+
+export function setRecording(handler: Recorder | null) {
+  recording = handler
+}
+
+function keyMap(values: Bindings) {
+  return new Map(shortcuts.filter((item) => values[item.id]).map((item) => [values[item.id], item]))
+}
+
+export let byKey = keyMap(bindings.get())
 
 export function hint(id: string) {
-  return keyParts(bindings.value[id]).join(' ')
+  return keyParts(bindings.get()[id]).join(' ')
 }
 
 export function conflict(item: Shortcut, key: string) {
   if (!key) return ''
-  if (invalid(key)) return '请按住 ⌘ 或 ⌃，再按字母、数字、回车或常用标点'
+  if (invalid(key, item.id)) return '请按住 ⌘ 或 ⌃，再按字母、数字、回车或常用标点'
   if (reserved.has(key)) return 'macOS 已保留此组合，请换一组按键'
-  const other = byKey.value.get(key)
+  const other = byKey.get(key)
   if (other && other !== item) return '已用于「' + other.label + '」，请换一组按键'
   return ''
 }
 
 export function appCommand(key: string) {
-  const match = byKey.value.get(key)
+  const match = byKey.get(key)
   if (match) return appIds.has(match.id) ? match.id : undefined
 
   // Only the original, unchanged Cmd shortcuts have a legacy Ctrl alias.
   if (!key.startsWith('Ctrl+') || key.includes('Alt+')) return
   const alias = key.replace('Ctrl+', 'Cmd+')
-  const fallback = byKey.value.get(alias)
+  const fallback = byKey.get(alias)
   if (fallback?.key === alias && appIds.has(fallback.id)) return fallback.id
 }
 
-export function syncMenu(values: Bindings = bindings.value) {
+export function syncMenu(values: Bindings = bindings.get()) {
   if (!isTauri()) return Promise.resolve()
   const bindings = Object.fromEntries(
-    application.filter((item) => item.id in values).map((item) => [item.id, values[item.id]]),
+    application
+      .filter((item) => item.id !== 'edit-document' && item.id in values)
+      .map((item) => [item.id, values[item.id]]),
   )
   return invoke<void>('sync_shortcut_menu', { bindings })
 }
 
 export async function saveBindings(item?: Shortcut, key = '') {
-  const next = item ? { ...bindings.value, [item.id]: key } : defaults
+  const next = item ? { ...bindings.get(), [item.id]: key } : defaults
   const changes = Object.entries(next).filter(([id, key]) => key !== defaults[id])
   await syncMenu(next)
   if (changes.length) localStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(changes)))
   else localStorage.removeItem(storageKey)
-  bindings.value = next
+  byKey = keyMap(next)
+  bindings.set(next)
 }

@@ -1,9 +1,10 @@
-//! ImageIO reads metadata and downsamples while decoding. No temporary image files.
+//! ImageIO reads metadata and downsamples while decoding.
 use super::{Image, Rendition};
 use objc2_core_foundation::{
     kCFAllocatorNull, CFBoolean, CFData, CFDictionary, CFMutableData, CFNumber, CFRetained,
-    CFString, CFType,
+    CFString, CFType, CFURLPathStyle, CFURL,
 };
+use objc2_core_graphics::CGImage;
 use objc2_image_io::{
     kCGImageDestinationLossyCompressionQuality, kCGImagePropertyHasAlpha,
     kCGImagePropertyOrientation, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
@@ -76,7 +77,10 @@ impl<'a> Source<'a> {
             CGImageSource::with_data(&data, Some(options.as_opaque()))
         }
         .ok_or("无法解析图片，请检查文件格式")?;
+        Self::inspect(source, bytes)
+    }
 
+    fn inspect(source: CFRetained<CGImageSource>, bytes: &'a [u8]) -> Result<Self, String> {
         // SAFETY: the non-incremental source must contain at least one complete
         // frame. ImageIO property keys are CFStrings and values are CFTypes.
         let properties = unsafe {
@@ -117,12 +121,12 @@ impl<'a> Source<'a> {
         })
     }
 
-    fn thumbnail(&self, edge: u32, lossless: bool) -> Result<Image, String> {
+    fn decode(&self, edge: u32) -> Result<CFRetained<CGImage>, String> {
         let max_edge = CFNumber::new_i32(edge as i32);
         let yes = CFBoolean::new(true);
         // SAFETY: the ImageIO keys require (number, boolean, boolean). We have
         // already verified that frame zero exists when opening the source.
-        let thumb = unsafe {
+        unsafe {
             let options = CFDictionary::<CFString, CFType>::from_slices(
                 &[
                     kCGImageSourceThumbnailMaxPixelSize,
@@ -133,8 +137,11 @@ impl<'a> Source<'a> {
             );
             self.source.thumbnail_at_index(0, Some(options.as_opaque()))
         }
-        .ok_or("图片解码失败")?;
+        .ok_or_else(|| "图片解码失败".into())
+    }
 
+    fn thumbnail(&self, edge: u32, lossless: bool) -> Result<Image, String> {
+        let thumb = self.decode(edge)?;
         let (format, mime) = if lossless || self.has_alpha {
             ("public.png", "image/png")
         } else {
@@ -169,8 +176,35 @@ impl<'a> Source<'a> {
     }
 }
 
+// For staged imports let ImageIO read the file directly, without allocating
+// a second copy of a potentially large compressed image in the Rust heap.
+pub(super) fn inspect_file(path: &std::path::Path) -> Result<(), String> {
+    let path = CFString::from_str(path.to_str().ok_or("图片路径无效")?);
+    let url = CFURL::with_file_system_path(
+        None,
+        Some(&path),
+        CFURLPathStyle::CFURLPOSIXPathStyle,
+        false,
+    )
+    .ok_or("图片路径无效")?;
+    // SAFETY: a private staging file URL and no options dictionary.
+    let source = unsafe { CGImageSource::with_url(&url, None) }.ok_or("无法读取图片")?;
+    Source::inspect(source, &[])?;
+    Ok(())
+}
+
 pub(super) fn dimensions(bytes: &[u8]) -> Result<Dimensions, String> {
     Ok(Source::open(bytes)?.dimensions)
+}
+
+/// Pass oriented pixels directly to Vision without re-encoding a preview.
+pub(super) fn with_preview_pixels<T>(
+    bytes: &[u8],
+    process: impl FnOnce(&CGImage) -> Result<T, String>,
+) -> Result<T, String> {
+    let source = Source::open(bytes)?;
+    let pixels = source.decode(source.dimensions.edge(Rendition::Preview))?;
+    process(&pixels)
 }
 
 /// None means the original is already small and natively displayable.

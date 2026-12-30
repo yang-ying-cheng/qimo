@@ -1,8 +1,20 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { Lake } from './lake'
 
-export interface ImageValue {
+export type Crop = [number, number, number, number]
+
+export interface ImageView {
   src: string
+  rotation?: number
+  crop?: Crop
+}
+
+export interface ImageValue extends ImageView {
+  style?: 'none' | 'stroke' | 'shadow'
+  link?: string
+  linkExternal?: boolean
+  showTitle?: boolean
+  title?: string
   name?: string
   width?: number
   status: string
@@ -38,12 +50,20 @@ interface ClipboardPayload {
   setTypes(types: string[]): void
 }
 
+export interface ImageFolder {
+  id: string
+  path: string
+}
+
+type ImageSize = Pick<ImageInfo, 'width' | 'height'>
+
 export const localImage = /^qimo:\/\/localhost\/images\/([1-9]\d*)$/
+export const folderImage = /^qimo-file:\/\/localhost\/([0-9a-f]{64})\/([^?#]+)(?:\?[^#]*)?$/
 const externalMessage = '已略过外部图片。请复制图片本身、粘贴截图或选择本地文件。'
 const uploadFailure = '图片写入失败，请重试或移除失败的图片'
 const maxSourceBytes = 256 * 1024 * 1024
 
-async function writeImage(data: File | string) {
+async function writeImage(data: File | string, folder?: ImageFolder) {
   let buffer: ArrayBuffer
   if (typeof data === 'string') {
     if (!/^data:image\//i.test(data) && !data.startsWith('blob:')) throw new Error(externalMessage)
@@ -52,16 +72,35 @@ async function writeImage(data: File | string) {
     if (data.size > maxSourceBytes) throw new Error('单张原图不能超过 256 MiB')
     buffer = await data.arrayBuffer()
   }
-  const info = await invoke<ImageInfo>('save_image_info', new Uint8Array(buffer))
+
+  const bytes = new Uint8Array(buffer)
+  if (bytes.byteLength > maxSourceBytes) throw new Error('单张原图不能超过 256 MiB')
+  let info: ImageSize
+  let url: string
+  if (folder) {
+    const asset = await invoke<ImageSize & { path: string }>('save_folder_image', bytes, {
+      headers: {
+        'x-qimo-folder': folder.id,
+        'x-qimo-note': encodeURIComponent(folder.path),
+      },
+    })
+    info = asset
+    const path = asset.path.split('/').map(encodeURIComponent).join('/')
+    url = 'qimo-file://localhost/' + folder.id + '/' + path
+  } else {
+    const image = await invoke<ImageInfo>('save_image_info', bytes)
+    info = image
+    url = 'qimo://localhost/images/' + image.id
+  }
   return {
-    url: 'qimo://localhost/images/' + info.id,
+    url,
     size: buffer.byteLength,
     filename: typeof data === 'string' ? '图片' : data.name,
     info,
   }
 }
 
-function dimensions(value: ImageValue, info: ImageInfo) {
+function dimensions(value: ImageValue, info: ImageSize) {
   const { width, height } = info
   const { ratio = 1, from } = value.original ?? {}
   return {
@@ -75,18 +114,23 @@ function dimensions(value: ImageValue, info: ImageInfo) {
 export function createImageBridge(
   report: (message: string) => void,
   failed: (images: FailedImage[]) => void,
+  folder?: ImageFolder,
 ) {
   let editor: Lake
   let disposed = false
   let queue = Promise.resolve()
   const pending = new Map<string, File | string>()
-  const sizes = new Map<string, ImageInfo>()
+  const sizes = new Map<string, ImageSize>()
   const failures = new Map<string, FailedImage>()
+
+  function inDocument(src: string) {
+    return folder ? folderImage.exec(src)?.[1] === folder.id : localImage.test(src)
+  }
 
   // Serialize binary IPC before reading a File. A multi-file drop must not allocate every buffer at once.
   function upload(data: File | string) {
     const result = queue.then(async () => {
-      const image = await writeImage(data).catch((error) => {
+      const image = await writeImage(data, folder).catch((error) => {
         throw error instanceof Error ? error : new Error(String(error))
       })
       sizes.set(image.url, image.info)
@@ -102,7 +146,7 @@ export function createImageBridge(
   // Lake's default task renders the original blob immediately, even for a multi-file drop.
   // Keep the native placeholder until Rust supplies a bounded display image and original size.
   const { BaseTask } = window.Doc.FrameworkInfra
-  class DatabaseImageTask extends BaseTask {
+  class LocalImageTask extends BaseTask {
     readonly id = window.Doc.FrameworkUtils.uuid()
     private result?: Awaited<ReturnType<typeof writeImage>>
 
@@ -141,7 +185,7 @@ export function createImageBridge(
   }
 
   function createUploadTask({ data }: { data: File | string }) {
-    return new DatabaseImageTask(data)
+    return new LocalImageTask(data)
   }
 
   // A native Lake copy carries the original dimensions. Plain HTML from another
@@ -203,8 +247,10 @@ export function createImageBridge(
           strippedSrcset = true
         }
         const src = img.getAttribute('src') || ''
-        if (localImage.test(src)) {
-          sources.add(src)
+        if (inDocument(src)) {
+          // Folder originals are served as-is. Only database renditions
+          // need a metadata lookup to recover full dimensions.
+          if (!folder) sources.add(src)
         } else if (!/^data:image\//i.test(src)) {
           img.remove()
           skipped++
@@ -237,7 +283,7 @@ export function createImageBridge(
     return card?.isConnected ? card.attrs.value : undefined
   }
 
-  function applyDimensions(id: string, value: ImageValue, info: ImageInfo) {
+  function applyDimensions(id: string, value: ImageValue, info: ImageSize) {
     if (info.width === value.original?.width && info.height === value.original?.height) return
     // The true flag selects Lake's automatic update, keeping metadata out of the user's undo stack.
     editor.execCommand('setCardValue', true, id, { ...value, ...dimensions(value, info) })
@@ -312,7 +358,27 @@ export function createImageBridge(
     reconcile()
   }
 
-  async function waitForImages() {
+  // The old image remains usable until the replacement is safely stored.
+  // Keep the link, caption and layout on this occurrence, even for shared originals.
+  async function replace(id: string, src: string, file: File) {
+    const image = await upload(file)
+    if (disposed) return
+    const value = node(id)
+    if (value?.src !== src) return
+    editor.execCommand('setCardValue', false, id, {
+      ...value,
+      ...dimensions({ ...value, original: undefined }, image.info),
+      src: image.url,
+      name: image.filename,
+      size: image.size,
+      crop: [0, 0, 1, 1],
+      rotation: 0,
+      ocr: undefined,
+      search: undefined,
+    })
+  }
+
+  async function waitForImages(pendingInput: () => Promise<void> | undefined) {
     // Lake considers a failed card complete and silently skips it during serialization.
     // Check the connected model nodes, including cards outside the virtual viewport.
     let previous: Promise<void> | undefined
@@ -322,14 +388,23 @@ export function createImageBridge(
       previous = queue
       await previous
       if (disposed) throw new Error('编辑器已关闭')
+      // A new composition can start while uploads are pending. Even the
+      // canGetDocument check below may synchronize an active card's edits.
+      const input = pendingInput()
+      if (input) {
+        await input
+        idle = -1
+        continue
+      }
       reconcile()
       if (failures.size) throw new Error(uploadFailure)
       let ready = true
       for (const card of editor.kernel.model.document.getNodesByName('image')) {
         if (!card.isConnected) continue
         const value = card.attrs.value
-        if (value.status === 'error' || (value.status === 'done' && !localImage.test(value.src))) {
-          recordFailure(card.id, value.errorMessage || '图片未写入本地数据库')
+        if (value.status === 'error' || (value.status === 'done' && !inDocument(value.src))) {
+          const reason = folder ? '图片未保存到当前文件夹' : '图片未写入本地数据库'
+          recordFailure(card.id, value.errorMessage || reason)
           throw new Error(uploadFailure)
         }
         if (value.status !== 'done') ready = false
@@ -347,5 +422,5 @@ export function createImageBridge(
     failures.clear()
   }
 
-  return { attach, createUploadTask, clipboard, waitForImages, retry, remove, dispose }
+  return { attach, createUploadTask, clipboard, waitForImages, retry, remove, replace, dispose }
 }

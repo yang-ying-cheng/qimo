@@ -1,0 +1,124 @@
+.topline .folder-crumb,
+.topline .file-crumb {
+  cursor: default;
+  max-width: 35%;
+}
+.folder-crumb:hover {
+  background: transparent;
+}
+.local-folder {
+  padding: 0 24px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.local-folder svg {
+  color: var(--accent);
+}
+.markdown-conflict {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.markdown-conflict svg {
+  flex: none;
+  color: #c88523;
+}
+.markdown-conflict span {
+  flex: 1;
+}
+.markdown-conflict button {
+  flex: none;
+  color: var(--accent);
+}
+.markdown-editor {
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 15px/1.85 ui-monospace, Menlo, monospace;
+  tab-size: 4;
+  border: none;
+  outline: none;
+  padding: 38px max(32px, (100% - 840px) / 2) 96px;
+}
+.page-scroll .markdown-body {
+  padding-bottom: 15vh;
+  font-size: 16px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.markdown-body:empty {
+  padding-bottom: 0;
+}
+.markdown-body :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 650;
+  line-height: 1.4;
+  margin: 1.25em 0 0.65em;
+  color: inherit;
+  scroll-margin-top: 24px;
+}
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+.markdown-body :is(p, ul, ol, table, pre, blockquote) {
+  margin: 0 0 1em;
+}
+.markdown-body :is(ol, ul) {
+  padding-left: 1.6em;
+}
+.markdown-body ul {
+  list-style: disc;
+}
+.markdown-body ol {
+  list-style: decimal;
+}
+.markdown-body blockquote {
+  color: var(--muted);
+  padding-left: 16px;
+  border-left: 3px solid var(--line);
+}
+.markdown-body a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.markdown-body img {
+  max-width: 100%;
+  height: auto;
+  cursor: zoom-in;
+  border-radius: 3px;
+}
+.markdown-body :is(pre, code) {
+  background: var(--panel);
+  border-radius: 5px;
+  font: 0.9em/1.7 ui-monospace, Menlo, monospace;
+  padding: 2px 5px;
+}
+.markdown-body pre {
+  padding: 14px 18px;
+  overflow: auto;
+}
+.markdown-body pre code {
+  padding: 0;
+  font-size: inherit;
+}
+.markdown-body table {
+  display: block;
+  overflow: auto;
+  border-collapse: collapse;
+}
+.markdown-body :is(th, td) {
+  border: 1px solid var(--line);
+  padding: 6px 12px;
+}
+.markdown-body th {
+  background: var(--panel);
+}

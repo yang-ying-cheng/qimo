@@ -2,6 +2,125 @@ use super::*;
 use crate::test_support::Scratch;
 
 #[test]
+fn draft_backup_preserves_both_versions_and_checks_unpublished_media() -> DbResult<()> {
+    use crate::store::publication;
+    let scratch = Scratch::new("draft-restore")?;
+    let mut db = Connection::open_in_memory()?;
+    initialize(&mut db)?;
+    db.execute("INSERT INTO knowledge_base(name) VALUES ('笔记')", [])?;
+    let icon = crate::test_support::icon_png(128, 90)?;
+    crate::store::book_icon::save(&mut db, 1, Some(&icon))?;
+    assert_eq!(version(&db)?, 4);
+    let id = publication::create(&mut db, 1, None)?;
+    publication::save_draft(&mut db, id, "初版", "已发布", "已发布")?;
+    publication::publish(&mut db, id)?;
+    let blank = publication::create(&mut db, 1, None)?;
+    insert_image(&db, &[0x89, 0xab])?;
+    let input = scratch.0.join("input");
+    std::fs::write(&input, b"payload")?;
+    let attachment = crate::attachments::store(&db, "附件.txt", &input)?;
+    let draft = format!(
+        r#"<img src="qimo://localhost/images/1"><a href="https://qimo.invalid/attachments/{attachment}">附件</a>"#
+    );
+    publication::save_draft(&mut db, id, "更新", &draft, "附件")?;
+    validation::references(&db)?;
+    let backup = scratch.0.join("draft.db");
+    snapshot(&db, &backup, "备份", &|_| {})?;
+    db.execute("DELETE FROM image", [])?;
+    assert!(validation::references(&db).is_err());
+
+    let mut target = Connection::open_in_memory()?;
+    initialize(&mut target)?;
+    restore(&mut target, &backup, &scratch.0.join("before.db"), &|_| {})?;
+    assert_eq!(version(&target)?, 5);
+    assert!(publication::is_published(&target, id)?);
+    assert!(!publication::is_published(&target, blank)?);
+    let body = |conn: &Connection| {
+        conn.query_row(
+            "SELECT content_lake FROM document_body WHERE document_id=?",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+    };
+    assert_eq!(body(&target)?, "已发布");
+    publication::publish(&mut target, id)?;
+    assert_eq!(body(&target)?, draft);
+    validation::references(&target)?;
+
+    let damaged = Connection::open(&backup)?;
+    damaged.execute("DELETE FROM attachment", [])?;
+    assert!(validation::references(&damaged).is_err());
+    Ok(())
+}
+
+#[test]
+fn book_icon_restore_checks_png_before_replacing_library() -> DbResult<()> {
+    use crate::store::book_icon;
+    let scratch = Scratch::new("book-icon-restore")?;
+    let mut db = Connection::open_in_memory()?;
+    initialize(&mut db)?;
+    db.execute("INSERT INTO knowledge_base(name) VALUES ('图标')", [])?;
+    let icon = crate::test_support::icon_png(128, 90)?;
+    book_icon::save(&mut db, 1, Some(&icon))?;
+    let file = scratch.0.join("attachment");
+    std::fs::write(&file, b"fixture")?;
+    crate::attachments::store(&db, "test", &file)?;
+    assert_eq!(version(&db)?, 4);
+
+    let path = scratch.0.join("backup.db");
+    snapshot(&db, &path, "备份", &|_| {})?;
+    let mut target = Connection::open_in_memory()?;
+    initialize(&mut target)?;
+    restore(&mut target, &path, &scratch.0.join("before.db"), &|_| {})?;
+    assert_eq!(book_icon::load(&target, 1)?.as_deref(), Some(icon.as_str()));
+    Connection::open(&path)?.execute("UPDATE book_icon SET png=x'00'", [])?;
+    let unused = scratch.0.join("unused.db");
+    assert!(restore(&mut target, &path, &unused, &|_| {}).is_err());
+    assert!(!unused.exists());
+    assert_eq!(book_icon::load(&target, 1)?, Some(icon));
+    Ok(())
+}
+
+#[test]
+fn attachment_backup_checks_references_and_bytes_before_restore() -> DbResult<()> {
+    let scratch = Scratch::new("attachment-backup")?;
+    let input = scratch.0.join("input");
+    std::fs::write(&input, b"payload")?;
+    let mut db = Connection::open_in_memory()?;
+    initialize(&mut db)?;
+    let id = crate::attachments::store(&db, "说明.txt", &input)?;
+    db.execute_batch(
+        "INSERT INTO knowledge_base (name) VALUES ('测试');
+         INSERT INTO document (base_id) VALUES (1);",
+    )?;
+    let link = format!(r#"<p><a href="https://qimo.invalid/attachments/{id}">说明.txt</a></p>"#);
+    db.execute(
+        "INSERT INTO document_body(document_id,content_lake,plain_text) VALUES (1,?,'')",
+        [link],
+    )?;
+    validation::references(&db)?;
+    let backup = scratch.0.join("backup.db");
+    let safety = scratch.0.join("safety.db");
+    snapshot(&db, &backup, "备份", &|_| {})?;
+    db.execute("DELETE FROM attachment", [])?;
+    assert!(validation::references(&db).is_err());
+    let mut db = Connection::open_in_memory()?;
+    initialize(&mut db)?;
+    restore(&mut db, &backup, &safety, &|_| {})?;
+    assert_eq!(version(&db)?, 3);
+    validation::references(&db)?;
+    crate::attachments::verify_all(&db)?;
+
+    Connection::open(&backup)?.execute("UPDATE attachment_chunk SET data=x'01'", [])?;
+    let unused = scratch.0.join("unused.db");
+    let error = restore(&mut db, &backup, &unused, &|_| {}).unwrap_err();
+    assert!(error.to_string().contains("附件 1 内容校验失败"));
+    assert!(!unused.exists());
+    crate::attachments::verify_all(&db)?;
+    Ok(())
+}
+
+#[test]
 fn snapshot_round_trip_includes_text_and_images() -> DbResult<()> {
     let mut conn = Connection::open_in_memory()?;
     conn.execute_batch(include_str!("../schema.sql"))?;

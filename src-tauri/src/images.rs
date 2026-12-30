@@ -2,6 +2,8 @@
 //! on demand without holding a database connection during image decoding.
 mod cache;
 mod codec;
+#[cfg(target_os = "macos")]
+mod ocr;
 mod original;
 mod tiles;
 
@@ -20,7 +22,7 @@ use tauri::{
 use tokio::sync::{Mutex, Semaphore};
 
 const MIB: usize = 1024 * 1024;
-const MAX_SOURCE: usize = 256 * MIB;
+pub(crate) const MAX_SOURCE: usize = 256 * MIB;
 // A source above this threshold gets the entire budget. Up to four small
 // reads can proceed together without tying up both readers on huge BLOBs.
 const PARALLEL_MIB: usize = 32;
@@ -77,6 +79,14 @@ impl<T: AsRef<[u8]>> Image<T> {
             data,
         })
     }
+}
+
+// A folder upload uses the same approved formats and ImageIO limits as a
+// library upload, without a database connection or a preview cache entry.
+pub(crate) fn inspect_asset(bytes: &[u8]) -> Result<(String, u32, u32), String> {
+    let image = Image::from_bytes(bytes)?;
+    let size = codec::dimensions(bytes)?;
+    Ok((image.mime, size.width, size.height))
 }
 
 #[derive(Serialize)]
@@ -149,6 +159,41 @@ impl ImageCache {
     }
 }
 
+// Only used inside the book transaction. Stream bytes into a fixed-size BLOB
+// rather than giving SQLite a full-sized temporary copy via parameter binding.
+pub(crate) fn import_original(
+    conn: &rusqlite::Connection,
+    path: &Path,
+    digest: [u8; 32],
+    size: u64,
+) -> DbResult<i64> {
+    use std::io::{copy, BufRead, BufReader};
+    if size == 0 || size > MAX_SOURCE as u64 {
+        return Err("原图为空或超过 256 MiB".into());
+    }
+    let mut file = BufReader::with_capacity(128 * 1024, std::fs::File::open(path)?);
+    let mime = Image::from_bytes(file.fill_buf()?)?.mime;
+    codec::inspect_file(path)?;
+    let added = conn
+        .prepare_cached(
+            "INSERT INTO image(sha256,mime_type,data) VALUES(?,?,zeroblob(?))
+             ON CONFLICT(sha256) DO NOTHING",
+        )?
+        .execute(rusqlite::params![digest, mime, size])?;
+    if added == 0 {
+        return Ok(conn
+            .prepare_cached("SELECT id FROM image WHERE sha256=?")?
+            .query_row([digest], |r| r.get(0))?);
+    }
+    let id = conn.last_insert_rowid();
+    let mut blob = conn.blob_open("main", "image", "data", id, false)?;
+    if copy(&mut file, &mut blob)? != size {
+        return Err("原图在导入时发生变化".into());
+    }
+    blob.close()?;
+    Ok(id)
+}
+
 #[tauri::command]
 pub async fn save_image_info(
     db: State<'_, Database>,
@@ -188,16 +233,7 @@ pub async fn get_image_info(
         .await?
         .ok_or("图片不存在")?;
     let _pending = cache.pending(source.digest).lock().await;
-    let variants = cache.variants.clone();
-    let reader = db.inner().clone();
-    let metadata = spawn_blocking(move || {
-        variants
-            .details(source.digest)
-            .or_else(|| tiles::metadata(reader, source))
-    })
-    .await
-    .map_err(|error| error.to_string())?;
-    let details = match metadata {
+    let details = match metadata(&db, &cache, source).await? {
         Some(details) => details,
         None => {
             let _space = cache.reserve(source).await?;
@@ -211,9 +247,35 @@ pub async fn get_image_info(
     Ok(ImageInfo { id, details })
 }
 
+async fn metadata(
+    db: &Database,
+    cache: &ImageCache,
+    source: Original,
+) -> Result<Option<Details>, String> {
+    let variants = cache.variants.clone();
+    let reader = db.clone();
+    spawn_blocking(move || {
+        variants
+            .details(source.digest)
+            .or_else(|| tiles::metadata(reader, source))
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
 async fn read_image(db: &Database, source: Original) -> Result<Image, String> {
     let bytes = db.read(move |conn| source.read(conn)).await?;
     Image::from_bytes(bytes)
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn recognize_image_text(
+    db: State<'_, Database>,
+    cache: State<'_, ImageCache>,
+    id: i64,
+) -> Result<String, String> {
+    ocr::recognize(&db, &cache, id).await
 }
 
 async fn load(

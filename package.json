@@ -1,31 +1,38 @@
 {
   "name": "qimo",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "test:offline": "node tests/offline.mjs",
+    "test:books": "node tests/book-home.mjs",
+    "test:publication": "node tests/publication.mjs",
     "test:workspace": "node tests/workspace.mjs",
     "test:lake": "node tests/lake-editor.mjs",
+    "test:images": "node tests/image-tools.mjs",
+    "test:import": "node tests/import-ui.mjs",
+    "test:folders": "node tests/folders.mjs",
+    "test:blocks": "node tests/blocks.mjs",
     "test:search": "node tests/search.mjs",
     "test:switch": "node tests/editor-switch.mjs",
     "test:native": "node tests/native.mjs",
-    "test:shortcuts": "node tests/shortcuts.mjs"
+    "test:shortcuts": "node tests/shortcuts.mjs",
+    "test:autosave": "node tests/autosave.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",
-    "lucide-vue-next": "0.468.0",
-    "vue": "^3.5.13"
+    "lucide-react": "0.468.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.9.0",
-    "@vitejs/plugin-vue": "^5.2.2",
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
     "playwright": "1.58.2",
+    "react": "18.2.0",
     "typescript": "~5.7.2",
-    "vite": "^6.3.0",
-    "vue-tsc": "^2.2.8"
+    "vite": "^6.3.0"
   }
 }

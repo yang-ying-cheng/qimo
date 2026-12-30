@@ -1,8 +1,15 @@
 .DS_Store
+/.idea/
+/.impeccable/
 node_modules/
 dist/
 release/
+/docs/qimodoc/
+/AGENTS.md
+/README.local.md
+/public/lake/runtime/SOURCES.md
 src-tauri/target/
 src-tauri/gen/
+*.lakebook
 *.db
 *.db-*

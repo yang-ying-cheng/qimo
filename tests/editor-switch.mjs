@@ -48,8 +48,9 @@ async function check(id, prefix = '原始') {
 }
 
 async function open(id, prefix) {
-  const { title } = await note(id)
+  const { title, published } = await note(id)
   await docLink(title).click()
+  if (published) await button('编辑').click()
   await check(id, prefix)
 }
 
@@ -110,7 +111,7 @@ async function run() {
   assert.match(decodeURIComponent((await note(2)).content), /qimo:\/\/localhost\/images\/42/)
   await open(2)
   await picture.waitFor()
-  await press('Meta+Shift+e')
+  await press(baseline ? 'Meta+Shift+e' : 'Meta+r')
   await button('编辑').waitFor()
   assert.equal(await body.count(), 0)
   await picture.click()
@@ -121,7 +122,7 @@ async function run() {
   await picture.waitFor()
   await open(3)
   await insert('模式切换')
-  await button('完成').click()
+  await button(baseline ? '完成' : '发布').click()
   await page.locator('.lake-root:visible').getByText('模式切换', { exact: false }).first().waitFor()
   await button('编辑').click()
   await check(3)
@@ -204,7 +205,7 @@ async function run() {
       window.holdVisit = true
     })
     await open(3, '恢复')
-    await button('完成').click()
+    await button('发布').click()
     await page.waitForFunction(() => window.releaseVisit && document.querySelector('.desk[inert]'))
     await page.evaluate(() => {
       const title = document.querySelector('.doc-layer:not([inert]) input.page-title')

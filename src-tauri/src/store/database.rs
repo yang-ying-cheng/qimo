@@ -10,7 +10,10 @@ use std::{
 };
 
 pub type DbResult<T> = Result<T, Box<dyn std::error::Error>>;
-const CURRENT: i64 = 2;
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const WITH_ATTACHMENTS: i64 = 3;
+const WITH_BOOK_ICONS: i64 = 4;
+const WITH_DRAFTS: i64 = 5;
 const APP_ID: i64 = 0x51494d4f;
 const SCHEMA: &str = include_str!("../schema.sql");
 const V1_SCHEMA: &str = include_str!("v1.sql");
@@ -20,7 +23,7 @@ pub struct Database(Arc<Pool>);
 
 struct Pool {
     path: PathBuf,
-    // Shared access permits concurrent reads and one writer. Only a restore excludes both.
+    // Restore and bulk import also invalidate the in-memory search filter.
     access: RwLock<()>,
     writer: Mutex<Connection>,
     readers: [Mutex<Connection>; 2],
@@ -32,7 +35,7 @@ struct Pool {
 enum Access {
     Read,
     Write,
-    Restore,
+    Exclusive,
 }
 
 impl Database {
@@ -75,7 +78,7 @@ impl Database {
     ) -> DbResult<T> {
         let pool = &self.0;
         let error = |_| "无法访问本地数据库";
-        if let Access::Restore = access {
+        if let Access::Exclusive = access {
             pool.search_request.fetch_add(1, Ordering::Relaxed);
             let _guard = pool.access.write().map_err(|_| "数据库正在恢复")?;
             let mut db = pool.writer.lock().map_err(error)?;
@@ -154,10 +157,10 @@ impl Database {
         self.0.search_cache.warm(&conn)
     }
 
-    pub(super) async fn edit_document(
+    pub(super) async fn edit_document<T: Copy + Send + Into<Option<i64>> + 'static>(
         &self,
-        work: impl FnOnce(&mut Connection) -> DbResult<i64> + Send + 'static,
-    ) -> Result<i64, String> {
+        work: impl FnOnce(&mut Connection) -> DbResult<T> + Send + 'static,
+    ) -> Result<T, String> {
         let pool = self.0.clone();
         self.run(move |conn| pool.search_cache.edit(|| work(conn)))
             .await
@@ -181,18 +184,49 @@ impl Database {
         &self,
         work: impl FnOnce(&mut Connection) -> DbResult<T> + Send + 'static,
     ) -> Result<T, String> {
-        self.execute(Access::Restore, work).await
+        self.execute(Access::Exclusive, work).await
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0.path
+    }
+
+    pub(crate) fn import_connection(path: &Path) -> DbResult<Connection> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        configure(&conn)?;
+        if version(&conn)? < 2 {
+            return Err("请先使用栖墨打开目标资料库".into());
+        }
+        conn.execute_batch("PRAGMA synchronous = FULL;")?;
+        Ok(conn)
+    }
+
+    pub(crate) fn import_blocking<T>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> DbResult<T>,
+    ) -> DbResult<T> {
+        self.execute_blocking(Access::Exclusive, |conn| {
+            let result = work(conn);
+            // Reclaim the bulk transaction's WAL, including after rollback.
+            // A reader in another process must never delay a successful import.
+            if conn.busy_timeout(Duration::ZERO).is_ok() {
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+                let _ = conn.busy_timeout(BUSY_TIMEOUT);
+            }
+            let _ = conn.release_memory();
+            result
+        })
     }
 }
 
-fn open_reader(path: &Path) -> DbResult<Connection> {
+pub(crate) fn open_reader(path: &Path) -> DbResult<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     configure(&conn)?;
     Ok(conn)
 }
 
 fn configure(conn: &Connection) -> DbResult<()> {
-    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;")?;
     Ok(())
 }
@@ -218,11 +252,20 @@ pub(crate) fn version(conn: &Connection) -> DbResult<i64> {
     }
     let expected = match version {
         1 => V1_SCHEMA,
-        CURRENT => SCHEMA,
+        2 | WITH_ATTACHMENTS | WITH_BOOK_ICONS | WITH_DRAFTS => SCHEMA,
         _ => return Err("资料库版本不受支持，请使用兼容版本打开".into()),
     };
     let reference = Connection::open_in_memory()?;
     reference.execute_batch(expected)?;
+    if version >= WITH_ATTACHMENTS {
+        reference.execute_batch(crate::attachments::SCHEMA)?;
+    }
+    if version >= WITH_BOOK_ICONS {
+        reference.execute_batch(super::book_icon::SCHEMA)?;
+    }
+    if version >= WITH_DRAFTS {
+        reference.execute_batch(super::publication::SCHEMA)?;
+    }
     if schema != definitions(&reference)? {
         return Err("资料库表结构与版本不匹配".into());
     }

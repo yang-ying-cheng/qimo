@@ -1,0 +1,352 @@
+//! Yuque exports contain a TAR directory, not a database. Resolve media before
+//! acquiring the writer. Only a validated, complete book becomes visible.
+mod archive;
+mod content;
+mod markdown;
+mod media;
+#[cfg(test)]
+mod tests;
+mod transfer;
+mod worker;
+pub(crate) use content::{decode as decode_card, encode as encode_card};
+pub(crate) use worker::run_if_requested;
+
+use crate::images::ImageCache;
+use crate::store::{insert_book, insert_imported_body, Database, DbResult};
+use archive::{Archive, Node};
+use media::Media;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, path::Path};
+use tauri::{ipc::Channel, AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
+
+type Report<'a> = &'a dyn Fn(&Progress);
+
+#[derive(Deserialize, Serialize, Clone, Default)]
+pub struct Progress {
+    name: String,
+    stage: String,
+    current: String,
+    done: usize,
+    total: usize,
+    documents: usize,
+    images: usize,
+    attachments: usize,
+    reused: usize,
+    bytes: u64,
+}
+
+impl Progress {
+    fn begin(&mut self, stage: &str, total: usize, report: Report<'_>) {
+        self.stage = stage.to_owned();
+        self.current.clear();
+        self.done = 0;
+        self.total = total;
+        report(self);
+    }
+    fn resource(&mut self, bytes: u64, attachment: bool, title: &str, report: Report<'_>) {
+        self.bytes += bytes;
+        if attachment {
+            self.attachments += 1;
+        } else {
+            self.images += 1;
+        }
+        self.advance(title, report);
+    }
+
+    fn advance(&mut self, current: &str, report: Report<'_>) {
+        self.done += 1;
+        self.current.clear();
+        self.current.push_str(current);
+        report(self);
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Imported {
+    name: String,
+    base_id: i64,
+    focus_id: i64,
+    documents: usize,
+    groups: usize,
+    images: usize,
+    attachments: usize,
+    reused: usize,
+    bytes: u64,
+    warnings: Vec<String>,
+}
+
+struct Plan<B = Archive> {
+    book: B,
+    media: Media,
+    progress: Progress,
+}
+
+impl Plan {
+    fn prepare(path: &Path, report: Report<'_>) -> DbResult<Self> {
+        let mut progress = Progress {
+            name: path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            ..Default::default()
+        };
+        progress.begin("读取知识库目录", 0, report);
+        let mut book = Archive::open(path)?;
+        progress.name = book.name.clone();
+        progress.begin("解析文档和资源清单", book.nodes.len(), report);
+        let mut media = Media::new()?;
+        // Keep the offsets, not the Lake bodies. The second pass resolves new
+        // database IDs, including links pointing to a later document.
+        for index in 0..book.nodes.len() {
+            if book.nodes[index].slug.is_some() {
+                let (lake, _) = book.document(index)?;
+                let digest = std::cell::OnceCell::new();
+                content::scan(&lake, |src, name| {
+                    media
+                        .collect(&mut book, index, src, name, || {
+                            *digest.get_or_init(|| Sha256::digest(lake.as_bytes()).into())
+                        })
+                        .map_err(|e| e.to_string())
+                })
+                .map_err(|e| format!("无法解析《{}》。{e}", book.nodes[index].title))?;
+                progress.documents += 1;
+            }
+            progress.advance(&book.nodes[index].title, report);
+        }
+        Ok(Self {
+            book,
+            media,
+            progress,
+        })
+    }
+}
+
+trait Book {
+    fn name(&self) -> &str;
+    fn nodes(&self) -> &[Node];
+    fn body(
+        &self,
+        index: usize,
+        media: &Media,
+        targets: &HashMap<&str, i64>,
+    ) -> DbResult<(String, String, Option<String>)>;
+
+    fn unlisted(&self) -> usize {
+        0
+    }
+}
+
+impl Book for Archive {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn nodes(&self) -> &[Node] {
+        &self.nodes
+    }
+
+    fn unlisted(&self) -> usize {
+        self.unlisted
+    }
+
+    fn body(
+        &self,
+        index: usize,
+        media: &Media,
+        targets: &HashMap<&str, i64>,
+    ) -> DbResult<(String, String, Option<String>)> {
+        let (lake, updated) = self.document(index)?;
+        let (lake, text) = content::rewrite(
+            &lake,
+            |src, name| media.local(src, name),
+            |href| {
+                let base = self.url.as_ref()?;
+                let url = base.join(href).ok()?;
+                if url.host_str() != base.host_str() {
+                    return None;
+                }
+                let (prefix, slug) = url.path().rsplit_once('/')?;
+                if prefix != base.path().trim_end_matches('/') {
+                    return None;
+                }
+                targets
+                    .get(slug)
+                    .map(|id| format!("https://qimo.invalid/documents/{id}"))
+            },
+        )?;
+        Ok((lake, text, updated))
+    }
+}
+
+impl<B: Book> Plan<B> {
+    fn run(
+        mut self,
+        conn: &mut Connection,
+        cache: &ImageCache,
+        report: Report<'_>,
+        ready: impl FnOnce() -> DbResult<()>,
+    ) -> DbResult<Imported> {
+        if self.media.has_remote() {
+            self.progress.begin("核对已导入的资源", 0, report);
+            self.media.reuse(conn, cache);
+        }
+        self.media
+            .fetch(self.book.nodes(), &mut self.progress, report)?;
+        ready()?;
+        let result = self.commit(conn, report)?;
+        self.media.remember(cache);
+        Ok(result)
+    }
+
+    fn commit(&mut self, conn: &mut Connection, report: Report<'_>) -> DbResult<Imported> {
+        let Self {
+            book,
+            media,
+            progress,
+        } = self;
+        let nodes = book.nodes();
+        let tx = conn.transaction()?;
+        let mut name = book.name().trim().to_owned();
+        let mut suffix = 1;
+        while tx
+            .prepare_cached("SELECT 1 FROM knowledge_base WHERE name=?")?
+            .exists([&name])?
+        {
+            suffix += 1;
+            name = format!("{}（{suffix}）", book.name().trim());
+        }
+        let base_id = insert_book(&tx, &name)?;
+        media.store(&tx, nodes, progress, report)?;
+        progress.begin("写入目录和搜索索引", nodes.len(), report);
+        let mut ids = Vec::with_capacity(nodes.len());
+        let mut targets = HashMap::new();
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO document(base_id,parent_id,title,sort_order) VALUES (?,?,?,?)",
+            )?;
+            for (i, node) in nodes.iter().enumerate() {
+                let parent: Option<i64> = node.parent.map(|p| ids[p]);
+                stmt.execute(params![base_id, parent, &node.title, (i + 1) * 1024])?;
+                let id = tx.last_insert_rowid();
+                ids.push(id);
+                if let Some(slug) = &node.slug {
+                    targets.insert(slug.as_str(), id);
+                }
+            }
+        }
+        for (i, &id) in ids.iter().enumerate() {
+            if nodes[i].slug.is_some() {
+                let (lake, text, updated) = book.body(i, media, &targets)?;
+                insert_imported_body(&tx, id, &lake, &text)?;
+                if let Some(when) = updated {
+                    tx.prepare_cached(
+                        "UPDATE document SET updated_at=COALESCE(
+                            CAST(unixepoch(?, 'subsec')*1000 AS INTEGER),updated_at
+                         ) WHERE id=?",
+                    )?
+                    .execute(params![when, id])?;
+                }
+            }
+            progress.advance(&nodes[i].title, report);
+        }
+        let focus_id = nodes
+            .iter()
+            .position(|node| node.slug.is_some())
+            .and_then(|i| ids.get(i))
+            .or_else(|| ids.first())
+            .copied()
+            .unwrap_or_default();
+        progress.begin("提交知识库", 1, report);
+        tx.commit()?;
+        progress.advance("", report);
+        let mut warnings = media.take_warnings();
+        if book.unlisted() > 0 {
+            warnings.push(format!(
+                "有 {} 篇文档不在原目录中，已加入目录末尾",
+                book.unlisted()
+            ))
+        }
+        Ok(Imported {
+            name,
+            base_id,
+            focus_id,
+            documents: progress.documents,
+            groups: ids.len() - progress.documents,
+            images: progress.images,
+            attachments: progress.attachments,
+            reused: progress.reused,
+            bytes: progress.bytes,
+            warnings,
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn import_lakebook(
+    app: AppHandle,
+    db: State<'_, Database>,
+    on_progress: Channel<Progress>,
+) -> Result<Option<Imported>, String> {
+    let Some(selected) = app
+        .dialog()
+        .file()
+        .set_title("导入语雀 Lakebook")
+        .add_filter("语雀知识库", &["lakebook"])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let path = selected.into_path().map_err(|e| e.to_string())?;
+    import(path, db, on_progress, false).await
+}
+
+#[tauri::command]
+pub async fn import_folder(
+    app: AppHandle,
+    db: State<'_, Database>,
+    id: Option<String>,
+    on_progress: Channel<Progress>,
+) -> Result<Option<Imported>, String> {
+    let path = if let Some(id) = id {
+        crate::folders::root(&app, &id)?
+    } else {
+        let Some(selected) = app
+            .dialog()
+            .file()
+            .set_title("导入文件夹")
+            .blocking_pick_folder()
+        else {
+            return Ok(None);
+        };
+        selected
+            .into_path()
+            .map_err(|e| e.to_string())?
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+    };
+    import(path, db, on_progress, true).await
+}
+
+async fn import(
+    path: std::path::PathBuf,
+    db: State<'_, Database>,
+    on_progress: Channel<Progress>,
+    folder: bool,
+) -> Result<Option<Imported>, String> {
+    let db = (*db).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+        worker::import(&executable, &path, folder, &db, &|progress| {
+            let _ = on_progress.send(progress.clone());
+        })
+        .map(Some)
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}

@@ -12,6 +12,27 @@ fn screenshot(width: u32, height: u32) -> DbResult<Vec<u8>> {
     Ok(buffer)
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn ocr_handles_missing_images_and_narrow_pngs() -> DbResult<()> {
+    let directory = Scratch::new("ocr")?;
+    let db = Database::open(&directory.0.join("test.db"))?;
+    let cache = ImageCache::open(&directory.0.join("preview.db"));
+    tauri::async_runtime::block_on(async {
+        assert!(ocr::recognize(&db, &cache, 1).await.is_err());
+        // Exercise both read paths without requiring the Vision service in CI.
+        for data in [screenshot(4, 256)?, screenshot(4, 8193)?] {
+            let digest = Sha256::digest(&data).into();
+            let image = Image::from_bytes(data)?;
+            let id = db
+                .run(move |conn| original::store(conn, &image, digest))
+                .await?;
+            assert_eq!(ocr::recognize(&db, &cache, id).await?, "");
+        }
+        Ok(())
+    })
+}
+
 #[test]
 fn originals_are_sanitized_and_deduplicated() -> DbResult<()> {
     let conn = Connection::open_in_memory()?;
