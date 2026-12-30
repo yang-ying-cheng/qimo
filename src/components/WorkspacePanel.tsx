@@ -14,12 +14,15 @@ import {
   X,
 } from 'lucide-react'
 import { hint } from '../shortcuts'
+import { UpdateSettings } from './UpdateSettings'
+import type { Updates } from '../updates'
 import type { ResultDoc, Panel, Theme } from '../types'
 import './WorkspacePanel.css'
 
 const ShortcutSettings = lazy(() => import('./ShortcutSettings'))
 
 interface Props {
+  updates: Updates
   panel: Panel
   theme: Theme
   inert: boolean
@@ -116,6 +119,7 @@ export default function WorkspacePanel(props: Props) {
                 从备份恢复
               </button>
             </div>
+            <UpdateSettings updates={props.updates} />
           </div>
         ) : panel === 'shortcuts' ? (
           <Suspense fallback={null}>

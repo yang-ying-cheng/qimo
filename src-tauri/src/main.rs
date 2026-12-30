@@ -1,6 +1,7 @@
 mod attachments;
 mod backup;
 mod book_overview;
+mod disk;
 mod export;
 mod folders;
 mod images;
@@ -12,6 +13,7 @@ mod menu;
 mod store;
 #[cfg(test)]
 mod test_support;
+mod updates;
 
 use store::Database;
 use tauri::{webview::NewWindowResponse, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -36,6 +38,8 @@ fn main() {
     #[cfg(target_os = "macos")]
     let mut launch_urls = Vec::new();
     builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Updates::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
@@ -91,6 +95,11 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             #[cfg(target_os = "macos")]
             menu::sync_shortcut_menu,
+            updates::current_version,
+            updates::check_update,
+            updates::download_update,
+            updates::cancel_update,
+            updates::install_update,
             attachments::export_attachment,
             export::export_book,
             export::cancel_export,
@@ -172,7 +181,11 @@ fn main() {
             }
             // A quit from the Dock can bypass the menu. A successful save
             // destroys the last window and lets the next exit proceed.
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                // The updater only requests restart after the editor has drained all writes.
+                if code == Some(tauri::RESTART_EXIT_CODE) {
+                    return;
+                }
                 if let Some(window) = app.get_webview_window("main") {
                     api.prevent_exit();
                     let _ = window.close();

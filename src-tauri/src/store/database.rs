@@ -58,6 +58,19 @@ impl Database {
         })))
     }
 
+    /// The updater needs an idle writer, never a connection or a copy of the library.
+    pub(crate) fn while_writes_paused(
+        &self,
+        install: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _guard = self
+            .0
+            .writer
+            .try_lock()
+            .map_err(|_| "资料库正在写入，请稍后重试")?;
+        install()
+    }
+
     async fn execute<T: Send + 'static>(
         &self,
         access: Access,

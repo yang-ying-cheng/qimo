@@ -16,6 +16,7 @@ import BookHome from './components/BookHome'
 import BookIcon, { BookIconDialog } from './components/BookIcon'
 import { useDocumentTrees } from './components/useDocumentTree'
 import WorkspacePanel from './components/WorkspacePanel'
+import { UpdateDialog } from './components/UpdateSettings'
 import DocumentStage from './components/DocumentStage'
 import DocumentActions, { DocumentActionButtons, type DocumentPanel } from './components/DocumentActions'
 import MoveDocument from './components/MoveDocument'
@@ -74,6 +75,7 @@ export default function App() {
     navigating,
     actions,
   } = useWorkspace(notify)
+  const updates = actions.updates.useView(busy)
   const { current: folder, file } = folders
   const showDoc = active && !home && !folder
   const previewing = file ? !file.editing : !!showDoc && reading
@@ -85,7 +87,7 @@ export default function App() {
   const url = pageUrl.useValue()
   // Let the outgoing editor receive a late composition commit while navigating.
   const blocked =
-    (busy && !navigating) || panel || question || preview || url || importStatus || exportRequest || iconBook || moving
+    (busy && !navigating) || panel || updates.modal || question || preview || url || importStatus || exportRequest || iconBook || moving
   const { theme, setTheme, outline, setOutline, sidebar, setSidebar } = useWindow(
     command,
     actions.close,
@@ -129,6 +131,10 @@ export default function App() {
     else setDocSide({ id: active.id, panel: next })
   }
   function command(id: string) {
+    if (updates.modal) {
+      if (id === 'escape') updates.onDismiss()
+      return
+    }
     if (iconBook) return
     if (moving) {
       if (id === 'escape' && !busy) actions.setMoving()
@@ -221,6 +227,7 @@ export default function App() {
           <>
             {(book || folders.roots.length > 0) && (
               <LibrarySidebar
+                hasUpdate={!!updates.release}
                 folders={folderNav}
                 visible={sidebar}
                 workspace={workspace}
@@ -341,6 +348,7 @@ export default function App() {
                       className="small-button"
                       title="设置"
                       aria-label="打开设置"
+                      data-update={updates.release ? true : undefined}
                       onClick={() => actions.openPanel('settings')}
                     >
                       <Settings2 />
@@ -461,7 +469,8 @@ export default function App() {
           key={panel + panelVersion}
           panel={panel}
           theme={theme}
-          inert={busy || !!question}
+          updates={updates}
+          inert={busy || !!question || updates.modal}
           onClose={actions.closePanel}
           onSwitchSettings={actions.openPanel}
           onFail={notify}
@@ -501,7 +510,9 @@ export default function App() {
           onConfirm={actions.confirmAction}
         />
       )}
-      {exporting ? (
+      {updates.modal ? (
+        <UpdateDialog updates={updates} />
+      ) : exporting ? (
         <ExportProgressDialog task={exporting} />
       ) : exportRequest ? (
         <ExportDialog

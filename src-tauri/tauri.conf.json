@@ -1,6 +1,6 @@
 {
   "productName": "栖墨",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "identifier": "app.qimo.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -23,6 +23,13 @@
           ]
         }
       ]
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/yang-ying-cheng/qimo/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0MEE3OTkzRkM3RjlGM0MKUldROG4zLzhrM2tLeE5SdWw2MmkwN1FvMDYyOGlPUkl0ZnJjMERwbURCY0lHNGNDMHd3MWc3WlEK",
+      "requireSignedVersion": true
     }
   },
   "bundle": {

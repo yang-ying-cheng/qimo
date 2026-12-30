@@ -24,6 +24,7 @@ import { useLibraryMenu } from './useLibraryMenu'
 import './LibrarySidebar.css'
 
 interface Props {
+  hasUpdate: boolean
   workspace: Workspace
   folders: FolderNavigation
   activeTitle: string
@@ -208,6 +209,7 @@ function LibrarySidebar(props: Props) {
       style={visible ? undefined : { display: 'none' }}
     >
       <BookShelf
+        hasUpdate={props.hasUpdate}
         documentId={props.home || folders.current ? null : props.activeId}
         folders={folders}
         books={workspace.books}

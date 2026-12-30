@@ -7,8 +7,8 @@
 <p align="center"><strong>在 Mac 上离线写作，把笔记和原图留在本机。</strong></p>
 
 <p align="center">
-  <a href="https://github.com/yang-ying-cheng/qimo/releases/download/v0.1.6/Qimo-0.1.6-macOS-arm64.zip"><strong>下载栖墨 v0.1.6（macOS · Apple 芯片）</strong></a>
-  · <a href="https://github.com/yang-ying-cheng/qimo/releases/tag/v0.1.6">更新说明</a>
+  <a href="https://github.com/yang-ying-cheng/qimo/releases/download/v0.1.7/Qimo-0.1.7-macOS-arm64.zip"><strong>下载栖墨 v0.1.7（macOS · Apple 芯片）</strong></a>
+  · <a href="https://github.com/yang-ying-cheng/qimo/releases/tag/v0.1.7">更新说明</a>
 </p>
 
 ## 为什么做这个工具？
@@ -25,11 +25,13 @@
 
 [![栖墨的编辑界面，左侧是多级目录，中间是带表格和清单的笔记，右侧是章节大纲](./docs/screenshots/workspace.png)](./docs/screenshots/workspace.png)
 
-以下介绍对应 v0.1.6。截图来自本地 WebKit，使用演示数据，点击可看大图。
+以下介绍对应 v0.1.7。截图来自本地 WebKit，使用演示数据，点击可看大图。
 
 ## 第一次使用
 
 解压下载的 ZIP，将「栖墨.app」拖入「应用程序」。安装包使用本地临时签名，未经 Apple 公证。旧版用户建议先[备份资料库](#备份恢复与升级)再升级。
+
+从 v0.1.7 起，可以在「设置 → 关于栖墨」查看当前版本并[检查更新](./docs/updates.md)。启动时自动检查默认关闭。使用 v0.1.6 及更早公开版的用户需要先手动安装一次新版。
 
 在[欢迎页](./docs/screenshots/start.png)选择从哪里开始。已有栖墨备份的用户可以直接选择「从备份恢复」。
 

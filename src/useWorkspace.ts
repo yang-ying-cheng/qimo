@@ -22,6 +22,7 @@ import { createDocumentSession } from './documentSession'
 import { createFolderSession, type Resolution } from './folderSession'
 import type { LocalFolder } from './folderTypes'
 import { requestedDocumentId } from './pageLinks'
+import { createUpdates } from './updates'
 
 interface Question {
   label: string
@@ -65,6 +66,7 @@ export function useWorkspace(notify: (message: unknown) => void) {
   // Subscribe to the view before even a synchronous local read can complete.
   useEffect(() => {
     void actions.start()
+    const stopChecks = actions.updates.start()
     const stop = requestedDocumentId.subscribe(() => {
       const id = requestedDocumentId.get()
       if (id === null) return
@@ -73,6 +75,7 @@ export function useWorkspace(notify: (message: unknown) => void) {
     })
     return () => {
       stop()
+      stopChecks?.()
       actions.dispose()
     }
   }, [actions])
@@ -118,6 +121,17 @@ function createWorkspace(notify: (message: unknown) => void) {
   let pending: Promise<void> | undefined
   let focusTitle = false
   let closed = false
+  const updates = createUpdates(
+    () => ui.panel === 'settings' && !ui.busy && !ui.question && !pending && !closed,
+    // Reserve the transfer slot throughout download. Drain edits after verification.
+    (job) => run(job, null, true),
+    async () => {
+      await session.finishVisits()
+      await flush()
+      if (folders.file?.conflict) throw new Error('请先处理本地文件变更，再更新栖墨')
+    },
+    notify,
+  )
 
   // Navigation, structural edits and transfers share a single save barrier.
   function run(action: () => void | Promise<void>, message: string | null = '', resolvingDraft = false) {
@@ -171,6 +185,7 @@ function createWorkspace(notify: (message: unknown) => void) {
   }
 
   async function close(destroy: () => Promise<void>) {
+    if (updates.interceptClose()) return
     if (pending) await pending
     await run(async () => {
       // WKWebView can still be committing the last title/save paint during
@@ -251,6 +266,7 @@ function createWorkspace(notify: (message: unknown) => void) {
   }
 
   async function showFolder(folder: LocalFolder) {
+    updates.leaveSettings()
     if (!folders.roots.some((item) => item.id === folder.id))
       folders.roots = [...folders.roots, folder]
     if (folders.current?.id !== folder.id) {
@@ -310,6 +326,7 @@ function createWorkspace(notify: (message: unknown) => void) {
 
   function openPanel(name: Panel) {
     run(() => {
+      if (name === 'settings') updates.openSettings()
       ui.panel = name
     })
   }
@@ -626,6 +643,7 @@ function createWorkspace(notify: (message: unknown) => void) {
 
   return {
     useView: view.useValue,
+    updates,
     setProgress,
     closePanel() {
       ui.panel = undefined

@@ -25,6 +25,7 @@ import { useLibraryMenu } from './useLibraryMenu'
 import './BookShelf.css'
 
 interface Props {
+  hasUpdate: boolean
   inert?: ''
   documentId: number | null
   books: Book[]
@@ -48,6 +49,7 @@ function positionLabel(button: HTMLElement) {
 }
 
 function BookShelf({
+  hasUpdate,
   inert,
   visible,
   books,
@@ -305,7 +307,12 @@ function BookShelf({
           <Trash2 />
           <span>回收站</span>
         </button>
-        <button title="设置" aria-label="打开设置" onClick={() => onPanel('settings')}>
+        <button
+          title={hasUpdate ? '设置 · 有新版本' : '设置'}
+          aria-label="打开设置"
+          data-update={hasUpdate || undefined}
+          onClick={() => onPanel('settings')}
+        >
           <Settings />
           <span>设置</span>
         </button>

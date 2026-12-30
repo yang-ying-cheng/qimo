@@ -1,6 +1,6 @@
 {
   "name": "qimo",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "test:offline": "node tests/offline.mjs",
     "test:books": "node tests/book-home.mjs",
     "test:publication": "node tests/publication.mjs",
+    "test:updates": "node tests/updates.mjs",
     "test:workspace": "node tests/workspace.mjs",
     "test:lake": "node tests/lake-editor.mjs",
     "test:images": "node tests/image-tools.mjs",

@@ -1,11 +1,10 @@
 //! Rebuildable image variants. Cache misses (including I/O errors) always fall
 //! back to generating a display image from the primary SQLite library.
 use super::{codec::Dimensions, Details, Image, Rendition};
+use crate::disk::available_bytes;
 use hashlink::LinkedHashMap;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
-    ffi::CString,
-    os::unix::ffi::OsStrExt,
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -77,19 +76,6 @@ struct Disk {
     conn: Connection,
     max_pages: i64,
     page_size: i64,
-}
-
-fn available_bytes(path: &Path) -> Option<i64> {
-    let name = CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: the path is NUL-terminated, and statvfs fills stats on success.
-    let stats = unsafe {
-        if libc::statvfs(name.as_ptr(), stats.as_mut_ptr()) != 0 {
-            return None;
-        }
-        stats.assume_init()
-    };
-    Some((stats.f_frsize as i64).saturating_mul(stats.f_bavail as i64))
 }
 
 impl Disk {

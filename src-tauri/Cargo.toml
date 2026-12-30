@@ -1,6 +1,6 @@
 [package]
 name = "qimo"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2021"
 publish = false
 
@@ -12,6 +12,10 @@ cc = "1"
 tauri = { version = "2.9", features = [] }
 rusqlite = { version = "0.37", features = ["bundled", "backup", "blob"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+semver = "1"
 sha2 = "0.10"
 infer = { version = "0.19", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -23,7 +27,7 @@ tar = { version = "0.4", default-features = false }
 tempfile = "3"
 base64 = "0.23"
 hashlink = "0.10"
-tokio = { version = "1", features = ["sync", "rt-multi-thread"] }
+tokio = { version = "1", features = ["sync", "rt-multi-thread", "time"] }
 libc = "0.2"
 png = "0.18"
 notify = "8"
@@ -41,6 +45,9 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGImage", "objc2"] }
 objc2-image-io = { version = "0.3", default-features = false, features = ["CGImageDestination", "CGImageProperties", "CGImageSource", "objc2-core-graphics"] }
+
+[dev-dependencies]
+tauri = { version = "2.9", features = ["test"] }
 
 [profile.release]
 strip = true
