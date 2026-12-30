@@ -75,6 +75,7 @@ pub(super) async fn export(
             let job = Job {
                 id,
                 single: true,
+                selection: None,
                 format: kind,
                 layout: Layout::Document,
                 database,

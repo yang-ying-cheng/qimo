@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use tauri::menu::{Menu, MenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
-const DEFAULT_SHORTCUTS: [(&str, &str); 14] = [
+const DEFAULT_SHORTCUTS: [(&str, &str); 22] = [
     ("settings", "Cmd+Comma"),
     ("new-document", "Cmd+N"),
     ("new-book", "Cmd+Shift+N"),
@@ -15,6 +15,14 @@ const DEFAULT_SHORTCUTS: [(&str, &str); 14] = [
     ("shortcuts", "Cmd+Alt+Slash"),
     ("backup", ""),
     ("restore", ""),
+    ("new-tab", "Cmd+T"),
+    ("close-tab", "Cmd+W"),
+    ("restore-tab", "Cmd+Shift+T"),
+    ("next-tab", "Ctrl+Tab"),
+    ("previous-tab", "Ctrl+Shift+Tab"),
+    ("focus", "Cmd+Shift+F11"),
+    ("references", "Cmd+Ctrl+B"),
+    ("insert-note", "Cmd+Shift+K"),
     ("recent", ""),
     ("trash", ""),
 ];
@@ -23,7 +31,6 @@ const RESERVED: &[&str] = &[
     "Cmd+Q",
     "Cmd+H",
     "Cmd+M",
-    "Cmd+W",
     "Cmd+Alt+H",
     "Cmd+Ctrl+F",
     "Cmd+Z",
@@ -52,7 +59,9 @@ fn canonical_shortcut(shortcut: &str) -> Option<String> {
         .is_some_and(|digit| matches!(digit.as_bytes(), [b'0'..=b'9']))
         || matches!(
             key,
-            "Enter"
+            "Tab"
+                | "F11"
+                | "Enter"
                 | "Comma"
                 | "Period"
                 | "Slash"
@@ -185,7 +194,9 @@ fn build_menu(app: &AppHandle, shortcuts: &HashMap<&str, &str>) -> tauri::Result
         .item(&command("backup", "备份数据…")?)
         .item(&command("restore", "从备份恢复…")?)
         .separator()
-        .close_window_with_text("关闭窗口")
+        .item(&command("new-tab", "新建标签页")?)
+        .item(&command("close-tab", "关闭标签页")?)
+        .item(&command("restore-tab", "重新打开关闭的标签页")?)
         .build()?;
     let edit = SubmenuBuilder::new(app, "编辑")
         .undo_with_text("撤销")
@@ -196,9 +207,14 @@ fn build_menu(app: &AppHandle, shortcuts: &HashMap<&str, &str>) -> tauri::Result
         .paste_with_text("粘贴")
         .select_all_with_text("全选")
         .separator()
-        .item(&command("search", "搜索全部知识库…")?)
+        .item(&command("insert-note", "插入文档链接")?)
+        .item(&command("search", "搜索知识库和文件夹…")?)
         .build()?;
     let view = SubmenuBuilder::new(app, "显示")
+        .item(&command("next-tab", "下一个标签页")?)
+        .item(&command("previous-tab", "上一个标签页")?)
+        .item(&command("focus", "专注模式")?)
+        .item(&command("references", "知识网络")?)
         .item(&command("sidebar", "切换侧栏")?)
         .item(&command("outline", "切换大纲")?)
         .item(&command("reading", "切换编辑与阅读")?)
@@ -241,7 +257,7 @@ mod tests {
     #[test]
     fn full_snapshot_clears_missing_or_empty_shortcuts() {
         let defaults = bindings(DEFAULT_SHORTCUTS);
-        assert_eq!(validate_bindings(&defaults).unwrap().len(), 10);
+        assert_eq!(validate_bindings(&defaults).unwrap().len(), 18);
         assert!(validate_bindings(&HashMap::new()).unwrap().is_empty());
 
         let custom = bindings([("search", ""), ("trash", "Ctrl+Alt+Digit1")]);

@@ -1,12 +1,15 @@
 pub mod actions;
 pub(crate) mod book_icon;
 mod database;
+mod deletion;
 pub(crate) mod publication;
-mod search;
-mod tree;
+pub(crate) mod search;
+pub(crate) mod tree;
 
 pub(crate) use database::{initialize, open_reader, version};
 pub use database::{Database, DbResult};
+pub(crate) use deletion::reset_media_index;
+use deletion::Target;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -296,20 +299,41 @@ pub async fn rename_book(db: State<'_, Database>, id: i64, name: String) -> Resu
     .await
 }
 
-#[tauri::command]
-pub async fn delete_book(db: State<'_, Database>, id: i64) -> Result<(), String> {
-    db.run(move |conn| {
-        let changed = conn.execute(
-            "DELETE FROM knowledge_base WHERE id = ?1
-             AND NOT EXISTS (SELECT 1 FROM document WHERE base_id = ?1)",
-            [id],
-        )?;
-        if changed == 0 {
-            return Err("只能删除空知识库，请先检查文档和回收站".into());
-        }
-        Ok(())
+async fn remove_resources(
+    db: State<'_, Database>,
+    cache: State<'_, crate::images::ImageCache>,
+    target: Target,
+    keep: Option<Vec<deletion::UndoMedia>>,
+) -> Result<usize, String> {
+    let purge = cache.preview_cleanup();
+    db.restore(move |conn| {
+        let removed = deletion::remove(conn, target, keep.as_deref().unwrap_or_default())?;
+        let count = removed.images.len() + removed.attachments;
+        purge(removed.images);
+        Ok(count)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn delete_book(
+    db: State<'_, Database>,
+    cache: State<'_, crate::images::ImageCache>,
+    id: i64,
+    keep: Option<Vec<deletion::UndoMedia>>,
+) -> Result<(), String> {
+    remove_resources(db, cache, Target::Book(id), keep)
+        .await
+        .map(|_| ())
+}
+
+#[tauri::command]
+pub async fn cleanup_unused_media(
+    db: State<'_, Database>,
+    cache: State<'_, crate::images::ImageCache>,
+    keep: Option<Vec<deletion::UndoMedia>>,
+) -> Result<usize, String> {
+    remove_resources(db, cache, Target::Unused, keep).await
 }
 
 #[tauri::command]
@@ -317,9 +341,13 @@ pub async fn create_document(
     db: State<'_, Database>,
     base_id: i64,
     parent_id: Option<i64>,
+    title: Option<String>,
 ) -> Result<i64, String> {
-    db.edit_document(move |conn| publication::create(conn, base_id, parent_id))
-        .await
+    db.edit_document(move |conn| match title {
+        Some(title) => publication::create_named(conn, base_id, parent_id, Some(&title)),
+        None => publication::create(conn, base_id, parent_id),
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -406,7 +434,7 @@ pub async fn mark_opened(db: State<'_, Database>, id: i64) -> Result<(), String>
     db.run(move |conn| record_open(conn, id)).await
 }
 
-fn update_title(conn: &Connection, id: i64, title: &str) -> DbResult<()> {
+pub(crate) fn update_title(conn: &Connection, id: i64, title: &str) -> DbResult<()> {
     require_change(conn.execute(
         "UPDATE document SET title = ?, updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
          WHERE id = ? AND deleted_at IS NULL",
@@ -495,14 +523,15 @@ pub async fn restore_document(db: State<'_, Database>, id: i64) -> Result<bool, 
 }
 
 #[tauri::command]
-pub async fn purge_document(db: State<'_, Database>, id: i64) -> Result<(), String> {
-    db.run(move |conn| {
-        require_change(conn.execute(
-            "DELETE FROM document WHERE trash_root_id = ? AND deleted_at IS NOT NULL",
-            [id],
-        )?)
-    })
-    .await
+pub async fn purge_document(
+    db: State<'_, Database>,
+    cache: State<'_, crate::images::ImageCache>,
+    id: i64,
+    keep: Option<Vec<deletion::UndoMedia>>,
+) -> Result<(), String> {
+    remove_resources(db, cache, Target::Trash(id), keep)
+        .await
+        .map(|_| ())
 }
 
 #[cfg(test)]

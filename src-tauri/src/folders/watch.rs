@@ -96,7 +96,7 @@ fn events_are_relative_deduplicated_and_bounded() {
 
 // macOS FSEvents subscribes to a whole tree without visiting each directory.
 // One signal and a bounded set of relative paths cover a burst of changes.
-pub(super) fn subscribe(
+pub(crate) fn subscribe(
     path: &Path,
     emit: impl Fn(Vec<String>) + Send + 'static,
 ) -> Result<RecommendedWatcher> {

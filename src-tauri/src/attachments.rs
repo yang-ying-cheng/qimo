@@ -1,7 +1,9 @@
 use crate::store::{Database, DbResult};
+use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{HashMap, HashSet},
     fs::File,
     io::{self, Read, Write},
     path::Path,
@@ -12,6 +14,93 @@ use tempfile::NamedTempFile;
 
 pub(crate) const SCHEMA: &str = include_str!("attachments.sql");
 const CHUNK_SIZE: usize = 1024 * 1024;
+pub mod upload;
+
+// The digest identifies the bytes. Each document owns its own display name.
+pub(crate) fn named_url(link: &str, name: &str) -> String {
+    format!(
+        "{link}?name={}",
+        utf8_percent_encode(filename(name), NON_ALPHANUMERIC)
+    )
+}
+
+pub(crate) fn reference_name(link: &str) -> Option<String> {
+    let query = link.split('#').next()?.split_once('?')?.1;
+    let name = query
+        .split('&')
+        .find_map(|part| part.strip_prefix("name="))?;
+    let name = percent_decode_str(name).decode_utf8().ok()?;
+    Some(filename(&name).to_owned())
+}
+
+// Legacy URLs did not record the filename. If the bytes are used across
+// books, the only name in SQLite may identify someone else's document.
+// Scan only on the first such URL, once per export, without reading any BLOB.
+#[derive(Default)]
+pub(crate) struct LegacyNames(Option<HashSet<String>>);
+
+impl LegacyNames {
+    pub(crate) fn resolve(
+        &mut self,
+        db: &Connection,
+        id: &str,
+        original: String,
+    ) -> DbResult<String> {
+        if self.0.is_none() {
+            let mut shared = HashSet::new();
+            if db
+                .prepare("SELECT 1 FROM knowledge_base LIMIT 1 OFFSET 1")?
+                .exists([])?
+            {
+                let mut owners = HashMap::new();
+                for table in ["document_body", "document_draft"] {
+                    if table == "document_draft" && !crate::store::publication::installed(db)? {
+                        continue;
+                    }
+                    let mut stmt = db.prepare(&format!(
+                        "SELECT d.base_id,b.content_lake FROM {table} b JOIN document d
+                         ON d.id=b.document_id WHERE instr(b.content_lake,'attachments')>0"
+                    ))?;
+                    let mut rows = stmt.query([])?;
+                    while let Some(row) = rows.next()? {
+                        let book: i64 = row.get(0)?;
+                        let body = row.get_ref(1)?.as_str()?;
+                        for key in body.split('<').filter_map(crate::backup::attachment_id) {
+                            let owner = owners.entry(key.to_owned()).or_insert(book);
+                            if *owner != book {
+                                shared.insert(key.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            self.0 = Some(shared);
+        }
+        if self.0.as_ref().is_some_and(|ids| ids.contains(id)) {
+            let mut name = format!("附件-{}", &id[..8]);
+            if let Some(ext) = Path::new(&original)
+                .extension()
+                .and_then(|s| s.to_str())
+                .filter(|ext| ext.len() <= 10 && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+            {
+                name.push('.');
+                name.push_str(ext);
+            }
+            return Ok(name);
+        }
+        Ok(original)
+    }
+}
+
+pub(crate) fn tag_name(tag: &str) -> Option<String> {
+    let link = tag.split_once("qimo.invalid/attachments/").map(|(_, s)| s);
+    if let Some(link) = link {
+        return reference_name(link.split('"').next()?);
+    }
+    let tag = percent_decode_str(tag).decode_utf8().ok()?;
+    let (_, link) = tag.split_once("qimo.invalid/attachments/")?;
+    reference_name(link.split('"').next()?)
+}
 
 // A filename from an imported archive or restored database is never a path.
 fn filename(name: &str) -> &str {
@@ -36,12 +125,28 @@ pub(crate) fn store_prehashed(
     path: &Path,
     digest: [u8; 32],
 ) -> DbResult<String> {
+    store_stream(db, name, digest, || {
+        if !path.symlink_metadata()?.is_file() {
+            return Err("附件不是普通文件".into());
+        }
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok((file, len))
+    })
+}
+
+fn store_stream<R: Read>(
+    db: &Connection,
+    name: &str,
+    digest: [u8; 32],
+    source: impl FnOnce() -> DbResult<(R, u64)>,
+) -> DbResult<String> {
     let digest: sha2::digest::Output<Sha256> = digest.into();
     let id = format!("{digest:x}");
 
     // The importer may already hold a transaction for the entire book.
     db.execute_batch("SAVEPOINT import_attachment")?;
-    let result = insert(db, &id, filename(name), path).and_then(|()| {
+    let result = insert(db, &id, filename(name), source).and_then(|()| {
         db.execute_batch("RELEASE import_attachment")?;
         Ok(id)
     });
@@ -51,7 +156,12 @@ pub(crate) fn store_prehashed(
     result
 }
 
-fn insert(db: &Connection, id: &str, name: &str, path: &Path) -> DbResult<()> {
+fn insert<R: Read>(
+    db: &Connection,
+    id: &str,
+    name: &str,
+    source: impl FnOnce() -> DbResult<(R, u64)>,
+) -> DbResult<()> {
     if !db.table_exists(None, "attachment")? {
         db.execute_batch(SCHEMA)?;
     }
@@ -64,16 +174,12 @@ fn insert(db: &Connection, id: &str, name: &str, path: &Path) -> DbResult<()> {
         return Ok(());
     }
     // A duplicate needs no file read. Verify new content while streaming it into SQLite.
-    let metadata = path.symlink_metadata()?;
-    if !metadata.is_file() {
-        return Err("附件不是普通文件".into());
-    }
-    let mut file = File::open(path)?;
+    let (mut file, len) = source()?;
     let row = db.last_insert_rowid();
     let mut stmt =
         db.prepare_cached("INSERT INTO attachment_chunk(attachment_id, data) VALUES (?, ?)")?;
     let mut hash = Sha256::new();
-    let mut buffer = vec![0; metadata.len().clamp(1, CHUNK_SIZE as u64) as usize];
+    let mut buffer = vec![0; len.clamp(1, CHUNK_SIZE as u64) as usize];
     loop {
         let n = file.read(&mut buffer)?;
         if n == 0 {
@@ -149,9 +255,18 @@ pub async fn export_attachment(
     app: AppHandle,
     db: State<'_, Database>,
     id: String,
+    name: Option<String>,
 ) -> Result<bool, String> {
     let key = id.clone();
-    let (_, name) = db.read(move |conn| find(conn, &key)).await?;
+    let name = db
+        .read(move |conn| {
+            let (_, original) = find(conn, &key)?;
+            match name {
+                Some(name) => Ok(name),
+                None => LegacyNames::default().resolve(conn, &key, original),
+            }
+        })
+        .await?;
     let Some(destination) = app
         .dialog()
         .file()
@@ -243,6 +358,53 @@ mod tests {
         let output = scratch.0.join("empty-copy");
         export(&db, &id, &output)?;
         assert_eq!(fs::metadata(output)?.len(), 0);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_shared_links_do_not_disclose_another_books_filename() -> DbResult<()> {
+        let mut db = Connection::open_in_memory()?;
+        crate::store::initialize(&mut db)?;
+        db.execute_batch(
+            "INSERT INTO knowledge_base(name) VALUES ('私密'),('公开');
+             INSERT INTO document(base_id) VALUES(1),(2);",
+        )?;
+        let key = "1".repeat(64);
+        let link = format!("https://qimo.invalid/attachments/{key}");
+        let html = format!(r#"<a href="{link}">下载</a>"#);
+        db.execute(
+            "INSERT INTO document_body(document_id, content_lake, plain_text) VALUES (1,?,'')",
+            [&html],
+        )?;
+        let old_name = "私人资料.txt";
+        assert_eq!(
+            LegacyNames::default().resolve(&db, &key, old_name.into())?,
+            old_name
+        );
+        db.execute(
+            "INSERT INTO document_body(document_id, content_lake, plain_text) VALUES (2,?,'')",
+            [&html],
+        )?;
+        assert_eq!(
+            LegacyNames::default().resolve(&db, &key, old_name.into())?,
+            "附件-11111111.txt"
+        );
+        let name = "公开 #1&%.txt";
+        let url = named_url(&link, name);
+        let value = crate::lakebook::encode_card(&json!({"src":url}));
+        for tag in [
+            format!(r#"a href="{url}""#),
+            format!(r#"card name="file" value="{value}""#),
+        ] {
+            assert_eq!(crate::backup::attachment_id(&tag), Some(key.as_str()));
+            assert_eq!(tag_name(&tag).as_deref(), Some(name));
+        }
         Ok(())
     }
 }

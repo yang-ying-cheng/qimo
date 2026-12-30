@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { ImagePlus, PencilLine, Plus } from 'lucide-react'
+import type { OpenMode } from '../note'
 import type { Book, Doc, HomeView } from '../types'
 import BookIcon from './BookIcon'
 import TreeToggle, { BranchIcon } from './TreeToggle'
@@ -11,7 +12,7 @@ interface Props {
   book: Book
   view: HomeView
   directory: Directory
-  onOpen(doc: Doc): void
+  onOpen(doc: Doc, mode?: OpenMode): void
   onIcon(id: number): void
   onRename(book: Book): void
   onCreate(parent: null): void
@@ -169,7 +170,10 @@ export default function BookHome({
                     <BranchIcon expanded={expanded} />
                   </button>
                 )}
-                <button className="catalog-link" title={title} onClick={() => onOpen(doc)}>
+                <button className="catalog-link" title={title}
+                  onClick={(event) => onOpen(doc, event.metaKey || event.detail > 1 ? 'new' : 'current')}
+                  onAuxClick={(event) => { if (event.button === 1) onOpen(doc, 'background') }}
+                >
                   <span>{title}</span>
                   {!!doc.updatedAt && <time>{dateLabel(doc.updatedAt)}</time>}
                 </button>

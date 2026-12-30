@@ -45,6 +45,7 @@ fn job(dir: &tempfile::TempDir, format: Format, layout: Layout) -> Job {
     Job {
         id: 1,
         single: false,
+        selection: None,
         format,
         layout,
         database: PathBuf::new(),
@@ -171,19 +172,109 @@ fn folder_and_zip_match_for_every_layout() -> DbResult<()> {
         let zip = job(&packed, Format::Zip, layout);
         zip.write(&db, |_| Ok(()))?;
         let mut archive = ZipArchive::new(fs::File::open(zip.target())?)?;
-        assert_eq!(archive.len(), 1 + 4 + copies * 2);
+        assert_eq!(archive.len(), 2 + 4 + copies * 2);
         for n in 0..archive.len() {
             let mut entry = archive.by_index(n)?;
             let relative = entry.name().strip_prefix("技术/").unwrap().to_owned();
             if relative.is_empty() {
                 continue;
             }
-            if !relative.ends_with(".md") {
+            if !relative.ends_with(".md") && relative != catalog::OUTLINE {
                 assert_eq!(entry.compression(), CompressionMethod::Stored);
             }
             let mut data = Vec::new();
             entry.read_to_end(&mut data)?;
             assert_eq!(fs::read(root.join(relative))?, data);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn large_book_catalog_spools_then_finishes_all_records() -> DbResult<()> {
+    let stage = tempfile::tempdir()?;
+    let target = stage.path().join("book");
+    let mut output = Output::new(&target, "book", Format::Zip)?;
+    for index in 0..100_000 {
+        catalog::Kind::Note.write(output.outline(), &format!("笔记{index}.md"), None)?;
+    }
+    assert!(output.outline().get_ref().is_rolled());
+    output.finish()?;
+
+    let mut archive = ZipArchive::new(fs::File::open(target)?)?;
+    let mut catalog = String::new();
+    archive
+        .by_name(&format!("book/{}", catalog::OUTLINE))?
+        .read_to_string(&mut catalog)?;
+    assert_eq!(catalog.lines().count(), 100_000);
+    assert!(catalog.ends_with("[\"笔记99999.md\",\"note\",null]\n"));
+    Ok(())
+}
+
+#[test]
+fn markdown_roundtrip_restores_order_branch_types_names_and_resources() -> DbResult<()> {
+    let db = fixture()?;
+    db.execute_batch(
+        "UPDATE attachment SET name='附件.MD';
+         UPDATE document SET title='images' WHERE id=1;
+         UPDATE document SET sort_order=0 WHERE id=5;
+         INSERT INTO document(id,base_id,parent_id,title,sort_order)
+            VALUES (8,1,1,'甲 #1',3), (9,1,8,'测试/说明.MD',1);
+         INSERT INTO document_body(document_id,content_lake,plain_text)
+            VALUES(9,'<p>末篇</p>','末篇');",
+    )?;
+    for layout in [Layout::Shared, Layout::Directory, Layout::Document] {
+        for format in [Format::Folder, Format::Zip] {
+            let stage = tempfile::tempdir()?;
+            let task = job(&stage, format, layout);
+            task.write(&db, |_| Ok(()))?;
+            let path = if format == Format::Zip {
+                let mut archive = ZipArchive::new(fs::File::open(task.target())?)?;
+                archive.extract(stage.path())?;
+                stage.path().join("技术")
+            } else {
+                task.target()
+            };
+            let mut restored = Connection::open_in_memory()?;
+            crate::store::initialize(&mut restored)?;
+            let result = crate::lakebook::import_for_test(&mut restored, &path.canonicalize()?)?;
+            let counts = serde_json::to_value(result)?;
+            assert_eq!(counts["documents"], 4);
+            assert_eq!(counts["groups"], 3);
+            assert_eq!(counts["warnings"], serde_json::json!([]));
+            let rows: Vec<(String, Option<i64>, bool)> = restored
+                .prepare(
+                    "SELECT d.title,d.parent_id,b.id IS NOT NULL FROM document d
+                          LEFT JOIN document_body b ON b.document_id=d.id
+                          ORDER BY d.parent_id,d.sort_order",
+                )?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            assert_eq!(
+                rows,
+                [
+                    ("空白".into(), None, false),
+                    ("images".into(), None, false),
+                    ("甲 #1".into(), Some(2), true),
+                    ("甲 #1".into(), Some(2), true),
+                    ("甲 #1".into(), Some(2), false),
+                    ("子文档".into(), Some(3), true),
+                    ("测试/说明".into(), Some(5), true),
+                ]
+            );
+            assert!(restored
+                .prepare(
+                    "SELECT 1 FROM document_body WHERE document_id=3
+                 AND content_lake LIKE '%https://qimo.invalid/documents/4%'
+                 AND content_lake LIKE '%https://qimo.invalid/attachments/%'"
+                )?
+                .exists([])?);
+            assert!(restored
+                .prepare("SELECT 1 FROM image WHERE data=?")?
+                .exists([IMAGE])?);
+            assert!(restored
+                .prepare("SELECT 1 FROM attachment WHERE name='附件.MD'")?
+                .exists([])?);
         }
     }
     Ok(())
@@ -231,6 +322,48 @@ fn portable_names_and_nested_links() -> DbResult<()> {
 
     let db = fixture()?;
     db.execute("UPDATE document SET parent_id=3 WHERE id=1", [])?;
-    assert!(Catalog::read(&db, 1, Format::Folder, Layout::Shared).is_err());
+    assert!(Catalog::read(&db, 1, Format::Folder, Layout::Shared, &mut Vec::new()).is_err());
+    Ok(())
+}
+
+#[test]
+fn identical_bytes_keep_independent_attachment_names_after_import() -> DbResult<()> {
+    let mut db = Connection::open_in_memory()?;
+    crate::store::initialize(&mut db)?;
+    let temp = tempfile::tempdir()?;
+    for (base, names) in [
+        ("甲", &["内部.txt"][..]),
+        ("乙", &["公开.txt", "第二份.txt"][..]),
+    ] {
+        let root = temp.path().canonicalize()?.join(base);
+        fs::create_dir(&root)?;
+        let mut content = String::new();
+        for name in names {
+            fs::write(root.join(name), "相同的内容")?;
+            content.push_str(&format!("[说明]({name})\n\n"));
+        }
+        fs::write(root.join("介绍.md"), content)?;
+        crate::lakebook::import_for_test(&mut db, &root)?;
+    }
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM attachment", [], |r| r
+            .get::<_, i64>(0))?,
+        1
+    );
+    let dir = tempfile::tempdir()?;
+    let mut task = job(&dir, Format::Folder, Layout::Shared);
+    task.id = 2;
+    let progress = task.write(&db, |_| Ok(()))?;
+    assert_eq!(progress.attachments, 2);
+    let note = fs::read_to_string(task.target().join("介绍.md"))?;
+    for name in ["公开.txt", "第二份.txt"] {
+        let file = format!("attachments/{name}");
+        assert!(
+            percent_decode_str(&note).decode_utf8()?.contains(&file),
+            "{note}"
+        );
+        assert_eq!(fs::read_to_string(task.target().join(file))?, "相同的内容");
+    }
+    assert!(!task.target().join("attachments/内部.txt").exists());
     Ok(())
 }

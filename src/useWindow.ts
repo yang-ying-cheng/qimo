@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { appCommand, chord, recording, syncMenu } from './shortcuts'
+import { appCommand, byKey, chord, recording, syncMenu } from './shortcuts'
 import { pageUrl } from './pageLinks'
 import type { Theme } from './types'
 
@@ -62,7 +62,11 @@ export function useWindow(
       }
       const bare = !event.metaKey && !event.ctrlKey
       if (bare && !canEdit.current) return
-      const id = appCommand(chord(event, bare))
+      const key = chord(event, bare)
+      // Lake owns its search panel and custom key bindings in rich-text editing.
+      const find = (canEdit.current || event.target instanceof HTMLTextAreaElement) &&
+        ((key === 'Cmd+KeyF' && !byKey.has(key)) || byKey.get(key)?.id === 'openSearchPanel')
+      const id = find ? 'find-note' : appCommand(key)
       if (!id) return
       if (id === 'edit-document') {
         const field = event.target

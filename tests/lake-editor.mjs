@@ -98,7 +98,26 @@ async function run() {
     window.writes = 0
     window.links = []
     window.__TAURI_INTERNALS__ = {
-      async invoke(name, data) {
+      async invoke(name, data, options) {
+        if (name === 'cancel_attachment_upload') {
+          window.cancelledFile = true
+          return
+        }
+        if (name === 'upload_attachment') {
+          if (window.failFile) throw new Error('磁盘已满')
+          const headers = options.headers
+          if (!(data instanceof Uint8Array)) throw new Error('附件应当分块传输')
+          const position = Number(headers['x-qimo-offset'])
+          ;(window.chunks ??= []).push([position, data.length])
+          await new Promise((resolve) => setTimeout(resolve, 100))
+          return position + data.length === Number(headers['x-qimo-size'])
+            ? 'https://qimo.invalid/attachments/' + 'a'.repeat(64) + '?name=' + headers['x-qimo-name']
+            : null
+        }
+        if (name === 'export_attachment') {
+          window.downloaded = data
+          return true
+        }
         if (name === 'save_document') {
           window.saved.push(data)
           return
@@ -251,6 +270,39 @@ async function run() {
   assert.equal(countImages(chosen.content), 2)
   assert.equal(await page.evaluate(() => writes), 3)
   console.log('Finder-style drop and native Lake file chooser inserted once each')
+
+  await page.evaluate(() => openPage())
+  await body.waitFor()
+  await page.locator('[data-name="t-insert-card"]').first().click()
+  const [attachment] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.locator('[data-testid="card-menu-item-file"]:visible').last().click(),
+  ])
+  const file = '原文 #1.txt'
+  await attachment.setFiles({ name: file, mimeType: 'text/plain', buffer: Buffer.alloc(1048587, 97) })
+  await page.waitForFunction(() => window.chunks?.length)
+  const withFile = await page.evaluate(() => snapshot())
+  assert.deepEqual(await page.evaluate(() => chunks), [[0, 1048576], [1048576, 11]])
+  assert.ok(decodeURIComponent(withFile.content).includes('qimo.invalid/attachments/'), withFile.content)
+  await page.evaluate((content) => openPage(content, true), withFile.content)
+  await page.getByText(file, { exact: false }).first().click()
+  await page.waitForFunction(() => window.downloaded)
+  assert.equal(await page.evaluate(() => downloaded.name), file)
+  await page.evaluate(() => {
+    window.failFile = true
+    openPage()
+  })
+  await body.waitFor()
+  await page.locator('[data-name="t-insert-card"]').first().click()
+  const [failedFile] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.locator('[data-testid="card-menu-item-file"]:visible').last().click(),
+  ])
+  await failedFile.setFiles({ name: 'failed.txt', mimeType: 'text/plain', buffer: Buffer.from('x') })
+  await page.waitForFunction(() => window.cancelledFile)
+  await assert.rejects(page.evaluate(() => snapshot()), /附件未保存/)
+  await page.evaluate(() => { window.failFile = false })
+  console.log('Local attachment upload, save barrier, failure, viewer and filename passed')
 
   await page.evaluate(() => openPage())
   await body.waitFor()

@@ -9,6 +9,9 @@ import {
   FolderInput,
   FolderOpen,
   LibraryBig,
+  ListChecks,
+  Copy,
+  MapPin,
   PencilLine,
   Plus,
   Search,
@@ -18,6 +21,7 @@ import {
 } from 'lucide-react'
 import type { FolderNavigation, LocalFolder } from '../folderTypes'
 import type { Book, ExportFormat, Panel } from '../types'
+import { manageSelection, revealPath } from '../batch'
 import { hint, useBindings } from '../shortcuts'
 import { ExportMenu } from './BookExport'
 import BookIcon from './BookIcon'
@@ -254,6 +258,15 @@ function BookShelf({
         >
           {target && 'path' in target ? (
             <>
+              <button onClick={() => manageSelection({ folderId: target.id, all: true, notes: [] })}>
+                <ListChecks />批量管理
+              </button>
+              <button onClick={() => revealPath(target.id, '').catch(folders.onFail)}>
+                <MapPin />在访达中显示
+              </button>
+              <button onClick={() => revealPath(target.id, '', true).catch(folders.onFail)}>
+                <Copy />复制路径
+              </button>
               <button onClick={() => folders.onImport(target)}>
                 <LibraryBig />
                 转为知识库
@@ -269,17 +282,15 @@ function BookShelf({
             </>
           ) : target ? (
             <>
+              <button onClick={() => manageSelection({ baseId: target.id, all: true, notes: [] })}>
+                <ListChecks />批量管理
+              </button>
               <button onClick={() => onRename(target)}>
                 <PencilLine />
                 重命名知识库
               </button>
               <ExportMenu key={target.id} onChoose={(format) => onExport(target, format)} />
-              <button
-                className="danger"
-                title={target.hasDocuments ? '仅可删除空知识库' : undefined}
-                disabled={target.hasDocuments}
-                onClick={() => onDelete(target)}
-              >
+              <button className="danger" onClick={() => onDelete(target)}>
                 <Trash2 />
                 删除知识库
               </button>

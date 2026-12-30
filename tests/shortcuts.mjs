@@ -139,6 +139,8 @@ async function run() {
   await page.locator('.library .document').getByText('文档2', { exact: true }).click()
   await body.getByText('原始正文2').waitFor()
   await open()
+  // Free the default reopen-tab binding before assigning it to the editor.
+  await bind('restore-tab', 'Backspace')
   await bind('table', 'Meta+Shift+t')
   await bind('image', 'Control+Shift+i')
   await bind('math', 'Control+Shift+m')

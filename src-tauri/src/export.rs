@@ -1,8 +1,9 @@
 //! Book and document export. A short-lived worker owns the SQLite snapshot, ZIP
 //! directory and print view. Neither content nor original bytes cross Tauri IPC.
-mod catalog;
+pub(crate) mod batch;
+pub(crate) mod catalog;
 mod document;
-mod output;
+pub(crate) mod output;
 mod pdf;
 pub(crate) mod render;
 mod resources;
@@ -67,6 +68,15 @@ struct DocumentStage {
 }
 
 impl Progress {
+    pub(crate) fn batch(done: usize, total: usize, title: &str) -> Self {
+        Self {
+            done,
+            total,
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
     fn set_stage(&mut self, step: u8, stage: &str) {
         self.document = Some(DocumentStage {
             stage: stage.into(),
@@ -89,6 +99,8 @@ struct Job {
     id: i64,
     #[serde(default)]
     single: bool,
+    #[serde(default)]
+    selection: Option<batch::Selection>,
     format: Format,
     layout: Layout,
     database: PathBuf,
@@ -106,20 +118,25 @@ impl Job {
         db: &Connection,
         report: impl Fn(&Progress) -> DbResult<()>,
     ) -> DbResult<Progress> {
+        if let Some(batch::Selection::Files { root, paths }) = &self.selection {
+            return batch::write_files(self, root, paths, report);
+        }
         // Do not hold separate snapshots for the catalog, inline links and originals.
         let tx = db.unchecked_transaction()?;
         let pdf = self.format == Format::Pdf;
         let layout = if pdf { Layout::Shared } else { self.layout };
-        let catalog = if self.single {
+        let mut output = Output::new(&self.target(), &self.name, self.format)?;
+        let catalog = if let Some(batch::Selection::Documents(ids)) = &self.selection {
+            Catalog::selected(&tx, ids, self.format, layout, output.outline())?
+        } else if self.single {
             Catalog::document(&tx, self.id, &self.name, self.format)?
         } else {
-            Catalog::read(&tx, self.id, self.format, layout)?
+            Catalog::read(&tx, self.id, self.format, layout, output.outline())?
         };
         let mut progress = Progress {
             total: catalog.notes.len(),
             ..Progress::default()
         };
-        let mut output = Output::new(&self.target(), &self.name, self.format)?;
         let mut printer = if pdf && progress.total > 0 {
             Some(pdf::Printer::new()?)
         } else {
@@ -271,6 +288,7 @@ pub async fn export_book(
         let job = Job {
             id,
             single: false,
+            selection: None,
             format,
             layout,
             database,

@@ -54,8 +54,20 @@ pub(super) fn track_copy(tx: &Transaction<'_>, id: i64) -> DbResult<()> {
 }
 
 pub(crate) fn create(conn: &mut Connection, base: i64, parent: Option<i64>) -> DbResult<i64> {
+    create_named(conn, base, parent, None)
+}
+
+pub(super) fn create_named(
+    conn: &mut Connection,
+    base: i64,
+    parent: Option<i64>,
+    title: Option<&str>,
+) -> DbResult<i64> {
     let tx = conn.transaction()?;
     let id = tree::create(&tx, base, parent)?;
+    if let Some(title) = title.map(str::trim).filter(|value| !value.is_empty()) {
+        update_title(&tx, id, title)?;
+    }
     track(&tx, id, false)?;
     tx.execute(
         "INSERT INTO document_draft(document_id, title, content_lake, plain_text)
@@ -101,11 +113,23 @@ pub(crate) fn save_draft(
     text: &str,
 ) -> DbResult<Option<i64>> {
     let tx = conn.transaction()?;
-    ensure(&tx)?;
-    let first_draft = !is_published(&tx, id)?;
+    let changed = save_draft_in(&tx, id, title, content, text)?;
+    tx.commit()?;
+    Ok(changed)
+}
+
+pub(crate) fn save_draft_in(
+    tx: &Transaction<'_>,
+    id: i64,
+    title: &str,
+    content: &str,
+    text: &str,
+) -> DbResult<Option<i64>> {
+    ensure(tx)?;
+    let first_draft = !is_published(tx, id)?;
     if first_draft {
         // Only a first draft has no published title for the directory.
-        update_title(&tx, id, title)?;
+        update_title(tx, id, title)?;
     }
     tx.prepare_cached(
         "INSERT INTO document_draft(document_id, title, content_lake, plain_text) VALUES (?,?,?,?)
@@ -113,7 +137,6 @@ pub(crate) fn save_draft(
              content_lake=excluded.content_lake, plain_text=excluded.plain_text",
     )?
     .execute(params![id, title, content, text])?;
-    tx.commit()?;
     Ok(first_draft.then_some(id))
 }
 

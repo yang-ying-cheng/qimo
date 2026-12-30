@@ -110,7 +110,7 @@ fn fragment<'a>(
                 dest_url,
                 title,
                 id,
-                ..
+                link_type,
             }) => {
                 // Lake drops an anchor wrapped around an image card. Keep a
                 // linked image as one original token, including the outer URL.
@@ -132,6 +132,13 @@ fn fragment<'a>(
                         ));
                     }
                 }
+                let dest_url = if link_type == pulldown_cmark::LinkType::Email {
+                    format!("mailto:{dest_url}").into()
+                } else if matches!(link_type, pulldown_cmark::LinkType::WikiLink { .. }) {
+                    format!("{}{dest_url}", crate::references::WIKI).into()
+                } else {
+                    dest_url
+                };
                 Event::Start(Tag::Link {
                     link_type: pulldown_cmark::LinkType::Inline,
                     dest_url: resources.link(&dest_url, &source[range]).into(),
@@ -203,6 +210,7 @@ fn project<'a>(
     mut output: Option<&mut String>,
 ) -> Vec<Range<usize>> {
     let options = Options::ENABLE_TABLES
+        | Options::ENABLE_WIKILINKS
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS

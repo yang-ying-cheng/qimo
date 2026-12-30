@@ -1,6 +1,6 @@
 [package]
 name = "qimo"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
 publish = false
 
@@ -16,6 +16,7 @@ tauri-plugin-updater = { version = "2.14.1", default-features = false, features 
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 semver = "1"
+regex = "1"
 sha2 = "0.10"
 infer = { version = "0.19", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -40,7 +41,7 @@ curl = { version = "0.4.51", default-features = false, features = ["force-system
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSString", "NSURL", "NSURLError", "NSURLRequest"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSString", "NSURL", "NSFileManager", "NSURLError", "NSURLRequest"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "block2", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKPreferences", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGImage", "objc2"] }

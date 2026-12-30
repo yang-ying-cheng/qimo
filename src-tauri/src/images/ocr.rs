@@ -19,7 +19,26 @@ extern "C" {}
 // Do not queue large images in memory while another recognition is running.
 static RECOGNITION: Semaphore = Semaphore::const_new(1);
 
-pub(super) async fn recognize(
+pub(crate) async fn recognize_file(
+    cache: &ImageCache,
+    path: std::path::PathBuf,
+) -> Result<String, String> {
+    use std::io::Read;
+    let _recognition = RECOGNITION.acquire().await.map_err(|_| BUSY)?;
+    let _decode = cache.decoders.acquire_many(2).await.map_err(|_| BUSY)?;
+    let mut file = crate::folders::open_file(&path).map_err(|e| e.to_string())?;
+    if file.metadata().map_err(|e| e.to_string())?.len() > super::MAX_SOURCE as u64 {
+        return Err("图片超过 256 MiB".into());
+    }
+    let mut data = Vec::new();
+    (&mut file)
+        .take(super::MAX_SOURCE as u64)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    codec::with_preview_pixels(&data, read_lines)
+}
+
+pub(crate) async fn recognize(
     db: &Database,
     cache: &ImageCache,
     id: i64,

@@ -38,6 +38,18 @@ img {
   break-inside: avoid;
   vertical-align: middle;
 }
+.captioned {
+  display: inline-block;
+  max-width: 100%;
+  break-inside: avoid;
+  text-align: center;
+}
+.captioned > span {
+  display: block;
+  font-size: .9em;
+  color: #53645f;
+  white-space: pre-wrap;
+}
 blockquote {
   border-left: 3px solid #becbc5;
   padding: 0 1em;

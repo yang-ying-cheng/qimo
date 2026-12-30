@@ -471,7 +471,11 @@ impl Media {
             .index
             .get(&key(src, name.is_some()))
             .ok_or("导入期间资源清单发生变化")?;
-        Ok(self.assets[*id].local.clone())
+        let link = &self.assets[*id].local;
+        match name {
+            Some(name) if !link.is_empty() => Ok(attachments::named_url(link, name)),
+            _ => Ok(link.clone()),
+        }
     }
 }
 

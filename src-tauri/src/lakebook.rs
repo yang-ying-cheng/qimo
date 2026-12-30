@@ -9,6 +9,8 @@ mod tests;
 mod transfer;
 mod worker;
 pub(crate) use content::{decode as decode_card, encode as encode_card};
+#[cfg(test)]
+pub(crate) use markdown::tests::import as import_for_test;
 pub(crate) use worker::run_if_requested;
 
 use crate::images::ImageCache;
@@ -231,7 +233,18 @@ impl<B: Book> Plan<B> {
             )?;
             for (i, node) in nodes.iter().enumerate() {
                 let parent: Option<i64> = node.parent.map(|p| ids[p]);
-                stmt.execute(params![base_id, parent, &node.title, (i + 1) * 1024])?;
+                // A title in a Lakebook or restored catalog may include the file
+                // extension. Keep the original slug for links and media lookup.
+                let title = node
+                    .title
+                    .rsplit_once('.')
+                    .filter(|(name, ext)| {
+                        node.slug.is_some()
+                            && !name.trim().is_empty()
+                            && ext.eq_ignore_ascii_case("md")
+                    })
+                    .map_or(node.title.as_str(), |(name, _)| name.trim_end());
+                stmt.execute(params![base_id, parent, title, (i + 1) * 1024])?;
                 let id = tx.last_insert_rowid();
                 ids.push(id);
                 if let Some(slug) = &node.slug {

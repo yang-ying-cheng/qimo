@@ -152,6 +152,17 @@ impl Database {
                 search::cached_page(conn, &query, offset, cancelled, &pool.search_cache)
             })
             .await?;
+        self.schedule_search_cache();
+        Ok(hits)
+    }
+
+    pub(crate) fn search_ids(&self, conn: &Connection, term: &str) -> DbResult<search::Candidates> {
+        self.0
+            .search_cache
+            .candidates(conn, &search::query_tokens(term))
+    }
+
+    pub(crate) fn schedule_search_cache(&self) {
         if self.0.search_cache.needs_build() {
             // Do not delay the first response. Until ready (or if the budget
             // is exceeded), queries use the persistent SQLite signatures.
@@ -160,11 +171,10 @@ impl Database {
                 db.warm_search().map_err(|e| e.to_string())
             });
         }
-        Ok(hits)
     }
 
     // Do not pin a reader needed by the editor or an image request during a scan.
-    pub(super) fn warm_search(&self) -> DbResult<()> {
+    pub(crate) fn warm_search(&self) -> DbResult<()> {
         let _guard = self.0.access.read().map_err(|_| "数据库正在恢复")?;
         let conn = open_reader(&self.0.path)?;
         self.0.search_cache.warm(&conn)

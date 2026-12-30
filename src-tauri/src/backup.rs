@@ -113,6 +113,7 @@ fn restore(
     crate::attachments::verify_all(ready)?;
     snapshot(conn, safety_copy, "正在创建安全副本", progress)
         .map_err(|err| format!("无法创建安全副本，已取消恢复（{err}）"))?;
+    crate::store::reset_media_index(conn)?;
     copy_database(ready, conn, "正在恢复资料库", progress)
 }
 

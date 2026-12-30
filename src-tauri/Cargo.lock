@@ -2581,7 +2581,7 @@ checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
 name = "qimo"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -2603,6 +2603,7 @@ dependencies = [
  "png",
  "pulldown-cmark",
  "quick-xml",
+ "regex",
  "reqwest",
  "rusqlite",
  "semver",

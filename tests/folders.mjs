@@ -5,6 +5,8 @@ import { webkit } from 'playwright'
 import { origin, serveApp } from './webkit.mjs'
 
 function install() {
+  // Restore just the folder here. Saved tabs have their own edit-mode state.
+  localStorage.setItem('reading-preferences', JSON.stringify({ restoreTabs: false }))
   const root = { id: 'root', name: '手记', path: '/fixture/手记' }
   const callbacks = new Map()
   const listeners = new Map()
@@ -34,6 +36,8 @@ function install() {
           listeners.set(args.event, args.handler)
           return args.handler
         case 'plugin:window|set_theme':
+        case 'search_preferences':
+        case 'reference_changed':
         case 'sync_shortcut_menu':
         case 'watch_folder':
           return
@@ -65,8 +69,19 @@ function install() {
           if (text == null) throw 'MISSING: 已删除'
           return { text: text === args.knownRevision ? null : text, revision: text }
         }
+        case 'batch_reveal':
+          window.revealed = args
+          return
+        case 'reference_preview':
+          if (!args.href.startsWith('../第二篇.md#')) throw new Error('Unexpected linked file')
+          return { target: { folderId: root.id, path: '第二篇.md' }, draft: false }
         case 'render_markdown':
-          return '<h1>' + args.text + '</h1><a data-href="../第二篇.md">前往第二篇</a>'
+          if (args.text === '第二篇正文')
+            return '<h1>第二篇正文</h1>' + '<p>内容</p>'.repeat(90)
+              + '<h2>目标 章节%20</h2><a data-href="#第二篇正文">返回标题</a>'
+              + '<p>内容</p>'.repeat(30)
+          return '<h1>' + args.text + '</h1><a data-href="../第二篇.md#目标%20章节%2520">前往第二篇</a>'
+            + '<a data-href="assets/文件%20%231.txt">附件位置</a>'
         // Only plain, single-paragraph files here. The native suite exercises
         // Rust's lossless Markdown conversion with real formatting and images.
         case 'edit_markdown': {
@@ -178,6 +193,10 @@ try {
   await row('子目录').click()
   await row('第一篇.md').click()
   await expectPreview('初始内容')
+  await page.getByText('附件位置', { exact: true }).click()
+  assert.deepEqual(await page.evaluate(() => window.revealed), {
+    folderId: 'root', path: '子目录/assets/文件 #1.txt', copy: false,
+  })
   assert.equal(await button('编辑').getAttribute('title'), '编辑 D')
   await page.keyboard.press('e')
   await expectPreview('初始内容')
@@ -225,6 +244,11 @@ try {
   await expectPreview(revised)
   await page.getByText('前往第二篇').click()
   await expectPreview('第二篇正文')
+  const heading = page.locator('.markdown-body h2')
+  await page.waitForFunction(() => document.querySelector('.markdown-body').parentElement.scrollTop > 1000)
+  assert.ok((await heading.boundingBox()).y < 200)
+  await page.locator('.markdown-body a').click()
+  assert.ok((await page.locator('.markdown-body h1').boundingBox()).y < 200)
   await button('编辑').click()
   await rich.getByText('第二篇正文', { exact: true }).waitFor()
   await row('第一篇.md').click()

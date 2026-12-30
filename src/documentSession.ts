@@ -1,5 +1,7 @@
 import { createRef } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { noteSaved } from './note'
+import { indexDocument } from './search'
 import type DocumentStage from './components/DocumentStage'
 import type { Body, Doc } from './types'
 
@@ -79,6 +81,8 @@ export function createDocumentSession(notify: (message: unknown) => void, refres
       content: lake,
       plainText,
     })
+    indexDocument(current.id)
+    noteSaved({ id: current.id })
     // Never publish an older snapshot over edits made during the asynchronous write.
     if (revision === pending) {
       if (!doc.published) current.updatedAt = Date.now()
@@ -170,6 +174,8 @@ export function createDocumentSession(notify: (message: unknown) => void, refres
     const pending = revision
     const title = doc.title.trim() || '未命名文档'
     await invoke('publish_document', { id: current.id })
+    indexDocument(current.id)
+    noteSaved({ id: current.id })
     // A late input while publishing the first draft still owns its editable title.
     if (revision !== pending && !doc.published) doc.draftTitle = current.title
     current.title = title
@@ -185,8 +191,8 @@ export function createDocumentSession(notify: (message: unknown) => void, refres
   }
 
   // The caller flushes before selecting another document.
-  async function select(next: Doc | undefined, superseded = () => false, reopen = false) {
-    if (doc.active && next?.id === doc.active.id) {
+  async function select(next: Doc | undefined, superseded = () => false, reopen = false, reload = false) {
+    if (!reload && doc.active && next?.id === doc.active.id) {
       doc.active = next
       if (reopen && doc.published) await preview()
       return
@@ -197,7 +203,7 @@ export function createDocumentSession(notify: (message: unknown) => void, refres
     // Keep the outgoing editor alive until that final revision is durable.
     if (doc.state !== 'clean' || writing || editor.current?.pendingInput()) await flush()
     if (superseded()) return
-    if (editor.current && !editor.current.reusable()) doc.editorGroup++
+    if (reload || (editor.current && !editor.current.reusable())) doc.editorGroup++
     doc.body = data?.body ?? emptyBody
     doc.active = next
     if (next && data?.title !== undefined) next.title = data.title

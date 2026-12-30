@@ -1,4 +1,7 @@
+import { attachmentBridge } from './lakeAttachments'
 import { bindLakeShortcuts, registerShortcutHints } from './lakeShortcuts'
+import { linkResolvers, modeFor } from './references'
+import type { OpenMode } from './note'
 import { visitPage } from './pageLinks'
 import { scheduleReadingImages, type ImageObserver } from './readingImages'
 import {
@@ -18,7 +21,14 @@ interface LakeNode {
   data?: string
   isConnected: boolean
   children?: LakeNode[]
-  attrs: { value: ImageValue }
+  attrs: { value: ImageValue; src?: string; href?: string }
+}
+
+interface LinkJob {
+  getSelection(): { firstRange: { end: { node: LakeNode; offset: number } } }
+  newPosition(node: LakeNode, offset: number): object
+  newRange(start: object, end: object): object
+  setSelection(ranges: object[]): void
 }
 
 interface LakeDocument {
@@ -34,7 +44,7 @@ export interface Lake {
     getCardClass(name: 'image'): { pluginInstance: { intersectionObserver?: ImageObserver } } | null
   }
   kernel: {
-    model: { document: LakeDocument; editing: { newJob(): void } }
+    model: { document: LakeDocument; editing: { newJob(): LinkJob; commitJob(job: LinkJob): void } }
     execCommand: Command
   }
   renderer?: {
@@ -231,11 +241,24 @@ export function mountLake(
   report: (error: string) => void,
   failed: (images: FailedImage[]) => void,
   folder?: ImageFolder,
-  onMarkdownLink?: (url: string) => void,
+  onMarkdownLink?: (url: string, mode: OpenMode) => void,
+  markdownLinks?: Record<string, string>,
 ) {
   registerImageScheme()
   registerShortcutHints()
-  const images = createImageBridge(report, failed, folder)
+  // Keep only IDs from this live undo history. Never pin bytes or previous snapshots.
+  const undoMedia = new Set<string>()
+  function rememberMedia(text: string) {
+    if (reading || folder || !text.includes('qimo')) return
+    const images = /qimo(?::\/\/|%3A%2F%2F)localhost(?:\/|%2F)images(?:\/|%2F)(\d+)/gi
+    const files = /qimo(?:\.|%2E)invalid(?:\/|%2F)attachments(?:\/|%2F)([a-f0-9]{64})/gi
+    for (const pattern of [images, files]) {
+      for (const match of text.matchAll(pattern)) undoMedia.add(match[1])
+    }
+  }
+  rememberMedia(content)
+  const files = attachmentBridge(report, rememberMedia, folder)
+  const images = createImageBridge(report, failed, folder, files.pending, rememberMedia)
   const allowed = folder ? folderImage : localImage
   const large = largeDocument(content)
   const virtual = !reading && large
@@ -262,6 +285,15 @@ export function mountLake(
       createUploadTask: images.createUploadTask,
       excludeCapturePatterns: [allowed],
       useOriginSrc: (src: string) => allowed.test(src),
+    },
+    file: {
+      createUploadPromise: files.createUploadPromise,
+      hideEmbedButton: true,
+      canPreview: () => false,
+      onViewerInlineFileClick: (_: MouseEvent, card: { cardData: { getSrc(): string } }) => {
+        const src = card.cardData.getSrc()
+        if (src?.startsWith('https://qimo.invalid/attachments/')) visitLink(src)
+      },
     },
     video: {
       createUploadPromise: async () => {
@@ -296,19 +328,22 @@ export function mountLake(
   function visitLink(url: string) {
     // Only a Lake event emitted synchronously during a real user click may leave the WebView.
     if (!click || click.eventPhase === Event.NONE) return
-    if (url.startsWith('https://qimo.invalid/')) click.preventDefault()
+    if (url.startsWith('https://qimo.invalid/') || /^mailto:/i.test(url)) click.preventDefault()
+    const mode = modeFor(click)
     click = undefined
-    if (!/^https?:\/\//i.test(url)) return
-    if (onMarkdownLink && url.startsWith('https://qimo.invalid/markdown/')) return onMarkdownLink(url)
-    visitPage(url).catch((error) => report(String(error)))
+    if (!/^(https?:\/\/|mailto:)/i.test(url)) return
+    if (onMarkdownLink && url.startsWith('https://qimo.invalid/markdown/')) return onMarkdownLink(url, mode)
+    visitPage(url, true, mode).catch((error) => report(String(error)))
   }
 
   function destroy() {
+    linkResolvers.delete(root)
     readingImages?.dispose()
     input?.dispose()
     unbind?.()
     themeObserver.disconnect()
     document.removeEventListener('click', captureClick, true)
+    files.dispose()
     images.dispose()
 
     instance.destroy()
@@ -319,6 +354,23 @@ export function mountLake(
     themeObserver.observe(document.documentElement, { attributeFilter: ['data-theme'] })
     document.addEventListener('click', captureClick, true)
     instance.on('visitLink', visitLink)
+    linkResolvers.set(root, {
+      href(id) {
+        const attrs = instance.kernel.model.document.getNodeById(id)?.attrs
+        const url = attrs?.src || attrs?.href
+        return url && (markdownLinks?.[url] ?? url)
+      },
+      selectTrigger() {
+        // Lake pastes at its model selection, which may lag DOM selectionchange.
+        const { editing } = instance.kernel.model
+        const job = editing.newJob()
+        const { end } = job.getSelection().firstRange
+        if (end.node.data?.slice(end.offset - 2, end.offset) !== '[[')
+          throw new Error('光标位置已改变，请重新插入')
+        job.setSelection([job.newRange(job.newPosition(end.node, end.offset - 2), end)])
+        editing.commitJob(job)
+      },
+    })
     if (!reading) images.attach(instance)
     instance.setDocument('text/lake', content || '<p></p>')
   } catch (error) {
@@ -329,6 +381,7 @@ export function mountLake(
   function serialize() {
     try {
       const content = instance.getDocument('text/lake', folder ? undefined : { includeMeta: true })
+      rememberMedia(content)
       const plainText = folder ? '' : instance.getDocument('text/plain').trim()
       return { content, plainText }
     } finally {
@@ -354,6 +407,7 @@ export function mountLake(
     instance,
     images,
     readingImages,
+    undoMedia,
     pendingInput: input?.pendingInput,
     serialize,
     snapshot,

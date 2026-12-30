@@ -139,6 +139,30 @@ fn one_local_original_per_image_even_with_remote_placeholders() -> DbResult<()> 
 }
 
 #[test]
+fn pdf_respects_caption_visibility_and_never_falls_back_to_an_uncropped_image() -> DbResult<()> {
+    let image = |crop: &str, visible: bool| {
+        format!(
+            r#"<card name="image" value='data:{{"src":"qimo://localhost/images/1","title":"caption &amp; note","showTitle":{visible},"crop":{crop}}}'/>"#
+        )
+    };
+    let path = |_: &str, _: Option<&str>| Ok(Some("file:///unused.png".to_string()));
+    let visible = render(&image("[0,0,1,1]", true), true, path)?;
+    assert!(visible.contains("<span>caption &amp; note</span>"));
+    let hidden = render(&image("[0,0,1,1]", false), true, path)?;
+    assert!(!hidden.contains("captioned"));
+    for crop in ["[1,0,0,1]", "[0,0,1,2]", "[0,0,1]"] {
+        assert!(render(&image(crop, false), true, path).is_err());
+    }
+    let cover = r#"<meta name="cover" content='data:{"image":{"src":"qimo://localhost/images/1","crop":[0,0,0,1]}}'>"#;
+    assert!(render(cover, true, path).is_err());
+    let md = render(&image("[0.25,0,0.5,1]", true), false, |_, _| {
+        Ok(Some("images/1.png".to_string()))
+    })?;
+    assert!(md.contains("](images/1.png)"));
+    Ok(())
+}
+
+#[test]
 fn long_body_and_empty_cells_keep_their_positions() -> DbResult<()> {
     let lake = format!(
         "{}<table><tr><th/><th>B</th></tr><tr><td>A</td><td/></tr></table>",
@@ -163,4 +187,19 @@ fn malformed_or_missing_local_media_aborts_export() {
     })
     .unwrap_err();
     assert_eq!(err.to_string(), "原图缺失");
+}
+
+#[test]
+fn failed_legacy_attachment_does_not_block_other_content() -> DbResult<()> {
+    let lake = r#"<p>保留前文<card type="inline" name="file" value="data:%7B%22src%22%3A%22%22%2C%22name%22%3A%22hello.txt%22%2C%22status%22%3A%22error%22%7D"></card>后文</p>"#;
+    for pdf in [false, true] {
+        let output = render(lake, pdf, |_, _| panic!("invalid card resolved"))?;
+        assert!(
+            output.contains("保留前文")
+                && output.contains("附件未上传")
+                && output.contains("hello.txt")
+                && output.contains("后文")
+        );
+    }
+    Ok(())
 }

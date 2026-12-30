@@ -5,6 +5,7 @@ use crate::disk::available_bytes;
 use hashlink::LinkedHashMap;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
+    collections::HashSet,
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -79,6 +80,17 @@ struct Disk {
 }
 
 impl Disk {
+    fn purge(&mut self, removed: &HashSet<[u8; 32]>) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut delete = tx.prepare("DELETE FROM preview WHERE digest=?")?;
+            for digest in removed {
+                delete.execute([digest])?;
+            }
+        }
+        tx.commit()
+    }
+
     fn open(path: &Path) -> Option<Self> {
         let available = available_bytes(path.parent()?)?;
         // Reserve headroom for real edits. Expensive generated previews are
@@ -226,6 +238,26 @@ impl Disk {
 }
 
 impl super::ImageCache {
+    // Called on the database worker after the library transaction commits.
+    pub(crate) fn preview_cleanup(&self) -> impl FnOnce(HashSet<[u8; 32]>) + Send + 'static {
+        let variants = self.variants.clone();
+        move |removed| {
+            if removed.is_empty() {
+                return;
+            }
+            if let Ok(mut memory) = variants.memory.lock() {
+                memory.items.retain(|key, _| !removed.contains(&key.digest));
+                memory
+                    .metadata
+                    .retain(|digest, _| !removed.contains(digest));
+                memory.size = memory.items.values().map(|image| image.data.len()).sum();
+            }
+            if let Some(mut disk) = variants.disk.as_ref().and_then(|db| db.lock().ok()) {
+                let _ = disk.purge(&removed);
+            }
+        }
+    }
+
     // The importer's optional fingerprint index shares the disposable preview DB.
     pub(crate) fn with_import_index(
         &self,
@@ -369,7 +401,7 @@ mod tests {
 
     #[test]
     fn disk_eviction_and_profile_isolation() -> rusqlite::Result<()> {
-        let db = Disk::new(Connection::open_in_memory()?, 256 * 1024)?;
+        let mut db = Disk::new(Connection::open_in_memory()?, 256 * 1024)?;
         let mut image = example(32 * 1024);
         image.data[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
         let details = Details {
@@ -393,6 +425,9 @@ mod tests {
             .conn
             .query_row("PRAGMA page_count", [], |row| row.get(0))?;
         assert!(pages <= db.max_pages);
+        db.purge(&HashSet::from([key(18).digest]))?;
+        assert!(db.get(key(18))?.is_none());
+        assert!(db.get(key(19))?.is_some());
         db.conn.execute("UPDATE preview_body SET data=X'01'", [])?;
         assert!(db.get(key(19))?.is_none());
         db.put(key(19), &image, details)?;

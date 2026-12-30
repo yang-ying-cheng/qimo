@@ -203,3 +203,16 @@
 .modal .danger {
   color: #dc4a47;
 }
+.setting-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0 0 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.modal .setting-sections button {
+  font-size: 13px;
+  padding: 6px 10px;
+  border: none;
+}

@@ -1,0 +1,129 @@
+.tab-strip, .tab-strip [role='tablist'], .window-tab, .tab-strip button {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.tab-strip {
+  padding: 4px 10px 3px 6px;
+  gap: 3px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  user-select: none;
+}
+.tab-strip [role='tablist'] {
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 3px;
+}
+.tab-strip [role='tablist']::-webkit-scrollbar {
+  height: 0;
+}
+.tab-strip button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.5;
+  padding: 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.window-tab {
+  flex: 0 1 190px;
+  min-width: 105px;
+  border-radius: 6px;
+  padding: 0 5px;
+  position: relative;
+}
+.window-tab:hover, .tab-strip > button:hover, .tab-popup button:hover, .window-tab .close-tab:hover {
+  background: var(--hover);
+}
+.window-tab:has([aria-selected=true]) {
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: 0 1px 3px #18213414, inset 0 0 0 1px var(--line);
+}
+.window-tab [role='tab'] {
+  flex: 1;
+  gap: 7px;
+}
+.window-tab svg {
+  flex: none;
+}
+.window-tab span, .all-tabs :is(span, small) {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  max-width: 100%;
+}
+.window-tab .close-tab {
+  padding: 3px;
+  opacity: 0;
+}
+.window-tab:hover .close-tab, .window-tab:focus-within .close-tab,
+.window-tab [aria-selected=true] + .close-tab {
+  opacity: 1;
+}
+.window-tab i {
+  background: var(--accent);
+  position: absolute;
+  right: 12px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.window-tab i.failed {
+  background: #d64949;
+}
+.window-tab:hover i {
+  visibility: hidden;
+}
+.tab-popup {
+  position: fixed;
+  min-width: 180px;
+  max-height: min(60vh, 460px);
+  overflow-y: auto;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 5px 20px #17212120;
+  padding: 5px;
+  z-index: 1100;
+}
+.tab-popup hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.tab-popup button {
+  width: 100%;
+  padding: 6px 10px;
+}
+.all-tabs {
+  width: 276px;
+}
+.all-tabs button {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.all-tabs [aria-current=true] {
+  color: var(--accent);
+}
+.all-tabs small {
+  color: var(--muted);
+}
+.all-tabs input {
+  box-sizing: border-box;
+  width: 100%;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: inherit;
+  font: inherit;
+  padding: 6px 10px;
+  border-radius: 6px;
+  margin-bottom: 4px;
+}

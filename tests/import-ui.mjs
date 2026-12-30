@@ -4,6 +4,8 @@ import { webkit } from 'playwright'
 import { origin, serveApp } from './webkit.mjs'
 
 function installImporter() {
+  // Each URL installs a different in-memory library.
+  localStorage.setItem('reading-preferences', JSON.stringify({ restoreTabs: false }))
   const callbacks = new Map()
   const books = location.search === '?empty' ? [] : [{ id: 1, name: '原知识库' }]
   if (location.search === '?export') books.push({ id: 7, name: '旅行手记' })
@@ -70,6 +72,8 @@ function installImporter() {
         case 'take_opened_folder':
           return null
         case 'plugin:window|set_theme':
+        case 'search_preferences':
+        case 'reference_changed':
         case 'plugin:window|destroy':
         case 'sync_shortcut_menu':
         case 'mark_opened':
@@ -109,19 +113,29 @@ function installImporter() {
           return args.parentId === 2 ? children : []
         case 'load_document': {
           let content = '<p><span>正文' + args.id + '</span></p>'
+          if (args.id === 3)
+            content += '<p>正文段落</p>'.repeat(80) + '<h2>目标章节</h2>' + '<p>正文段落</p>'.repeat(40)
           if (args.id === 4) {
             const link = (path, text) =>
               '<p><a href="https://qimo.invalid/' + path + '"><span>' + text + '</span></a></p>'
-            content += link('documents/3', '查看第一天')
+            content += link('documents/3#' + encodeURIComponent('目标章节'), '查看第一天')
             content += link('documents/9', '已删文档')
-            content += link('attachments/' + 'a'.repeat(64), '查看附件')
+            content += link('attachments/' + 'a'.repeat(64) + '?name=' + encodeURIComponent('旅行单 1.pdf'), '查看附件')
             content += '<p><a href="https://example.invalid/page"><span>普通链接</span></a></p>'
+            content += '<p><a href="mailto:qa@example.invalid"><span>邮件链接</span></a></p>'
           }
           return { content, tag: null }
         }
         case 'export_attachment':
           window.exported = args.id
+          window.exportedName = args.name
           return
+        case 'reference_preview': {
+          const match = /\/documents\/(\d+)/.exec(args.href)
+          if (!match) throw new Error('Unexpected linked document')
+          // A note can disappear between resolving the link and loading it.
+          return { target: { id: Number(match[1]) }, draft: true }
+        }
         case 'open_url':
           window.external = args.url
           return
@@ -246,7 +260,8 @@ async function checkExport() {
 
   await page.evaluate(() => { window.failSave = false })
   await button('打开知识库 旅行手记').click({ button: 'right' })
-  await page.keyboard.press('ArrowDown')
+  for (let i = 0; i < 4 && !(await button('导出').evaluate((el) => el === document.activeElement)); i++)
+    await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowRight')
   await button('导出为文件夹').waitFor()
   await page.keyboard.press('ArrowUp')
@@ -391,17 +406,22 @@ try {
   const link = (text) => page.locator('.lake-root:visible a').getByText(text, { exact: true })
   await link('查看附件').click()
   assert.equal(await page.evaluate(() => window.exported), 'a'.repeat(64))
+  assert.equal(await page.evaluate(() => window.exportedName), '旅行单 1.pdf')
   await link('已删文档').click()
   await page.getByText('链接指向的文档不存在或已移入回收站').waitFor()
   await link('普通链接').evaluate((el) => el.click())
   assert.ok(!(await calls()).includes('open_url'))
   await link('普通链接').click()
   assert.equal(await page.evaluate(() => window.external), 'https://example.invalid/page')
+  await link('邮件链接').click()
+  assert.equal(await page.evaluate(() => window.external), 'mailto:qa@example.invalid')
   await link('查看第一天').click()
-  await page.locator('.ne-engine:visible').getByText('正文3').waitFor()
+  const heading = page.locator('.ne-engine:visible').getByText('目标章节', { exact: true })
+  await heading.waitFor()
+  assert.ok((await heading.boundingBox()).y < 250)
   await button('第二天').waitFor()
   assert.ok((await calls()).includes('list_children'))
-  assert.equal((await calls()).filter((name) => name === 'open_url').length, 1)
+  assert.equal((await calls()).filter((name) => name === 'open_url').length, 2)
   await book.click()
   await button('原知识库').click()
   await page.locator('.ne-engine:visible').getByText('正文1').waitFor()

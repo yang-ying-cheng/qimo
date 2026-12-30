@@ -20,12 +20,28 @@ pub(crate) fn local_source(tag: &str) -> Option<&str> {
 }
 
 pub(crate) fn attachment_id(tag: &str) -> Option<&str> {
-    let link = tag
-        .strip_prefix("a ")?
-        .split_once("href=\"https://qimo.invalid/attachments/")?
-        .1;
-    let (id, _) = link.split_once('"')?;
-    (id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(id)
+    let link = if tag.starts_with("a ") {
+        tag.split_once("href=\"https://qimo.invalid/attachments/")?
+            .1
+    } else if tag.starts_with("card ")
+        && (tag.contains("name=\"file\"")
+            || tag.contains("name=\"attachment\"")
+            || tag.contains("name=\"localdoc\""))
+    {
+        tag.split_once("https%3A%2F%2Fqimo.invalid%2Fattachments%2F")
+            .or_else(|| tag.split_once("https%3A%2F%2Fqimo%2Einvalid%2Fattachments%2F"))
+            .or_else(|| tag.split_once("https://qimo.invalid/attachments/"))?
+            .1
+    } else {
+        return None;
+    };
+    let id = link.get(..64)?;
+    let suffix = &link[64..];
+    (id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && ["\"", "?", "%22", "%3F", "&quot;"]
+            .iter()
+            .any(|s| suffix.starts_with(s)))
+    .then_some(id)
 }
 
 // Check every local media reference including those in the trash. A BLOB is

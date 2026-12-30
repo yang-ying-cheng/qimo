@@ -135,3 +135,37 @@ fn lake_table_void_columns_do_not_block_other_edits() {
     );
     assert!(merge::apply(text, &ranges, &resources, baseline, "<table>").is_err());
 }
+
+#[test]
+fn repeated_text_is_changed_only_on_the_edited_line() {
+    let text = "任务清单\n待处理\n已完成\n待处理 （张三）\n";
+    for replacement in ["办结", "待处理 A", "处理中"] {
+        assert_eq!(
+            edit(text, |html| html.replacen("待处理", replacement, 1)),
+            text.replacen("待处理", replacement, 1)
+        );
+    }
+    let text = "前言\n__待处理__ 后续 __待处理__\n待处理  \n尾部\n";
+    assert_eq!(
+        edit(text, |html| html.replacen("待处理", "办结", 1)),
+        text.replacen("待处理", "办结", 1)
+    );
+    assert_eq!(
+        edit(text, |html| html.replace("后续", "完成")),
+        text.replace("后续", "完成")
+    );
+}
+
+#[test]
+fn line_edits_preserve_heading_style_and_unchanged_fences() {
+    let text = "原题\n====\n\n~~~js\nfoo();\nbar();\n~~~\n";
+    let updated = edit(text, |html| {
+        html.replace("原题", "新题")
+            .replace("bar", "next%28%29%3B%5Cnbar")
+    });
+    assert_eq!(
+        updated,
+        text.replace("原题", "新题")
+            .replace("bar();", "next();\nbar();")
+    );
+}

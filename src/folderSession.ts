@@ -1,6 +1,8 @@
 import { createRef } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { noteSaved } from './note'
+import { indexChanged } from './search'
 import type { LocalFolder } from './folderTypes'
 
 interface Source {
@@ -10,6 +12,7 @@ interface Source {
 
 export interface MarkdownFile extends Source {
   path: string
+  anchor?: string
   editing: boolean
   source: boolean
   dirty: boolean
@@ -52,7 +55,7 @@ export function createFolderSession(notify: (error: unknown) => void, refresh: (
     deadline = 0
   }
 
-  function setFile(path: string, source: Source, previous?: MarkdownFile) {
+  function setFile(path: string, source: Source & { anchor?: string }, previous?: MarkdownFile) {
     cancelTimers()
     composing = false
     readNumber++
@@ -97,6 +100,7 @@ export function createFolderSession(notify: (error: unknown) => void, refresh: (
         cancelTimers()
       } else {
         setFile(file.path, source, file)
+        noteSaved({ folderId: state.current!.id, path: file.path })
       }
     } catch (error) {
       if (token !== readNumber || file !== state.file) return
@@ -108,6 +112,7 @@ export function createFolderSession(notify: (error: unknown) => void, refresh: (
   }
 
   function changed({ id, paths }: Change) {
+    indexChanged(id, paths)
     if (id !== state.current?.id) return
     subscribers.forEach((update) => update(paths))
     const path = state.file?.path
@@ -147,11 +152,12 @@ export function createFolderSession(notify: (error: unknown) => void, refresh: (
     else localStorage.removeItem(lastRoot)
   }
 
-  async function open(path: string) {
-    if (!state.current || state.file?.path === path) return
-    const source = await read(path)
+  async function open(path: string, folder = state.current, reload = false, anchor?: string) {
+    if (!folder || (!reload && folder.id === state.current?.id && state.file?.path === path)) return
+    const source = await invoke<Source>('read_markdown', { id: folder.id, path })
+    if (state.current?.id !== folder.id) await select(folder)
     await flush()
-    setFile(path, source)
+    setFile(path, { ...source, anchor })
   }
 
   function schedule() {
@@ -200,6 +206,8 @@ export function createFolderSession(notify: (error: unknown) => void, refresh: (
           text,
         })
         if (!file.source) file.text = text
+        noteSaved({ folderId: state.current!.id, path })
+        indexChanged(state.current!.id, [path])
       }
       file.dirty = edits !== version
       file.failed = false
@@ -278,6 +286,11 @@ export function createFolderSession(notify: (error: unknown) => void, refresh: (
     init,
     select,
     open,
+    clear() {
+      cancelTimers()
+      readNumber++
+      state.file = undefined
+    },
     flush,
     input,
     editor,

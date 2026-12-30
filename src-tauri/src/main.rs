@@ -1,6 +1,8 @@
 mod attachments;
 mod backup;
+mod batch;
 mod book_overview;
+mod discovery;
 mod disk;
 mod export;
 mod folders;
@@ -10,6 +12,8 @@ mod links;
 mod markdown;
 #[cfg(target_os = "macos")]
 mod menu;
+mod note;
+mod references;
 mod store;
 #[cfg(test)]
 mod test_support;
@@ -22,6 +26,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 fn setup_storage(app: &tauri::App, directory: &std::path::Path) -> store::DbResult<()> {
     std::fs::create_dir_all(directory)?;
     app.manage(folders::Folders::new(directory));
+    app.manage(discovery::Discovery::new(directory));
     app.manage(Database::open(&directory.join("qimo.db"))?);
     app.manage(images::ImageCache::open(&directory.join("preview.db")));
     Ok(())
@@ -40,6 +45,7 @@ fn main() {
     builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::Updates::default())
+        .manage(attachments::upload::Upload::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
@@ -101,6 +107,8 @@ fn main() {
             updates::cancel_update,
             updates::install_update,
             attachments::export_attachment,
+            attachments::upload::upload_attachment,
+            attachments::upload::cancel_attachment_upload,
             export::export_book,
             export::cancel_export,
             export::reveal_export,
@@ -125,6 +133,21 @@ fn main() {
             #[cfg(target_os = "macos")]
             links::page::close_page,
             store::load_workspace,
+            discovery::search_notes,
+            discovery::search_preferences,
+            discovery::search_index_control,
+            discovery::search_status,
+            discovery::search_changed,
+            discovery::search_preview,
+            batch::batch_run,
+            batch::batch_cancel,
+            batch::batch_reveal,
+            batch::batch_targets,
+            references::get_references,
+            references::reference_preview,
+            references::repair_reference,
+            references::reference_headings,
+            references::reference_changed,
             store::create_book,
             store::book_icon::set_book_icon,
             book_overview::book_overview,
@@ -150,6 +173,7 @@ fn main() {
             store::trash_document,
             store::restore_document,
             store::purge_document,
+            store::cleanup_unused_media,
             store::search_documents,
             images::save_image_info,
             images::get_image_info,

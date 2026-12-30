@@ -3,7 +3,7 @@
 mod cache;
 mod codec;
 #[cfg(target_os = "macos")]
-mod ocr;
+pub(crate) mod ocr;
 mod original;
 mod tiles;
 

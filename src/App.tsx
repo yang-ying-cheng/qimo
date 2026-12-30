@@ -7,10 +7,23 @@ import {
   FileText,
   FolderOpen,
   ListTree,
+  Focus,
+  Link2,
+  Search,
+  History,
   PanelLeft,
   Settings2,
   X,
 } from 'lucide-react'
+import { currentNote } from './note'
+import { newFile, batchRequest } from './batch'
+import { useSearchIndex } from './search'
+import { preferences, displayProps } from './preferences'
+import TabStrip from './components/TabStrip'
+import { ReferenceTools } from './components/References'
+import KnowledgeNetwork from './components/KnowledgeNetwork'
+import BatchDialog from './components/BatchDialog'
+import './focus.css'
 import LibrarySidebar from './components/LibrarySidebar'
 import BookHome from './components/BookHome'
 import BookIcon, { BookIconDialog } from './components/BookIcon'
@@ -37,6 +50,10 @@ export default function App() {
   const [iconId, setIconId] = useState<number>()
   const [preview, setPreview] = useState<ImageView>()
   const [docSide, setDocSide] = useState<{ id: number; panel: DocumentPanel }>()
+  const [focusMode, setFocusMode] = useState(false)
+  const [network, setNetwork] = useState<{ returnFocus: HTMLElement | null }>()
+  const config = preferences.useValue()
+  const batch = batchRequest.useValue()
   const [notice, setNotice] = useState('')
   const notifyTimer = useRef(0)
   const notify = useCallback((message: unknown) => {
@@ -49,6 +66,7 @@ export default function App() {
   const {
     workspace,
     home,
+    blank,
     homeView,
     book,
     panel,
@@ -77,9 +95,21 @@ export default function App() {
   } = useWorkspace(notify)
   const updates = actions.updates.useView(busy)
   const { current: folder, file } = folders
-  const showDoc = active && !home && !folder
+  useSearchIndex(folders.roots, folder?.id)
+  const note = currentNote.useValue()
+  const { active: tabKey } = actions.tabs.state.useValue()
+  const showDoc = active && !home && !folder && !blank
+  const focused = focusMode && !!(showDoc || file)
+  const showLinks = !!network && !!note
+  const tab = actions.tabs.find(tabKey)
+  useEffect(() => {
+    if (loaded && !note && !busy) {
+      setFocusMode(false)
+      setNetwork(undefined)
+    }
+  }, [note, loaded, busy])
   const previewing = file ? !file.editing : !!showDoc && reading
-  const side = showDoc && reading && docSide?.id === active.id ? docSide.panel : undefined
+  const side = !focused && showDoc && reading && docSide?.id === active.id ? docSide.panel : undefined
   useEffect(() => {
     if (docSide && !side) setDocSide(undefined)
   }, [docSide, side])
@@ -87,14 +117,15 @@ export default function App() {
   const url = pageUrl.useValue()
   // Let the outgoing editor receive a late composition commit while navigating.
   const blocked =
-    (busy && !navigating) || panel || updates.modal || question || preview || url || importStatus || exportRequest || iconBook || moving
-  const { theme, setTheme, outline, setOutline, sidebar, setSidebar } = useWindow(
+    showLinks || batch || (busy && !navigating) || panel || updates.modal || question || preview || url || importStatus || exportRequest || iconBook || moving
+  const { theme, setTheme, outline: defaultOutline, setOutline, sidebar, setSidebar } = useWindow(
     command,
     actions.close,
     notify,
     actions.setProgress,
     previewing && !blocked && !navigating,
   )
+  const outline = (!focused || config.focusOutline) && (tab?.outline ?? defaultOutline)
   const directories = useDocumentTrees(workspace, notify)
   const folderNav = useMemo(() => ({
     roots: folders.roots,
@@ -119,11 +150,15 @@ export default function App() {
   const toggleSidebar = () => setSidebar((value) => !value)
   function showOutline() {
     setDocSide(undefined)
+    if (tab) actions.tabs.update(tab.key, { outline: true })
     setOutline(true)
   }
   function toggleOutline() {
     if (side) showOutline()
-    else setOutline((value) => !value)
+    else {
+      if (tab) actions.tabs.update(tab.key, { outline: !outline })
+      setOutline(!outline)
+    }
   }
   function toggleDocumentPanel(next: DocumentPanel) {
     if (!showDoc || !reading || busy) return
@@ -131,6 +166,7 @@ export default function App() {
     else setDocSide({ id: active.id, panel: next })
   }
   function command(id: string) {
+    if (batch) return
     if (updates.modal) {
       if (id === 'escape') updates.onDismiss()
       return
@@ -148,10 +184,18 @@ export default function App() {
       if (id === 'escape') void returnToNote().catch(notify)
       return
     }
+    if (document.querySelector('.reference-picker')) return
+    if (showLinks) {
+      if (id === 'references' || (id === 'escape' && !document.querySelector('.network-help')))
+        setNetwork(undefined)
+      return
+    }
     if (id === 'escape') {
       if (question) actions.cancelAction()
       else if (preview) setPreview(undefined)
       else if (panel) actions.closePanel()
+      else if (document.querySelector('.tab-popup, .search-find, .popup, [aria-modal="true"], .ne-ui-popup, .ne-ui-modal, .ne-ui-search-panel')) return
+      else if (focused) setFocusMode(false)
       else if (side) showOutline()
       return
     }
@@ -165,8 +209,30 @@ export default function App() {
       case 'search':
         actions.openPanel(id)
         break
+      case 'new-tab':
+      case 'close-tab':
+      case 'restore-tab':
+      case 'next-tab':
+      case 'previous-tab':
+        actions.tabCommand(id)
+        break
+      case 'focus':
+        if (showDoc || file) setFocusMode(!focused)
+        break
+      case 'references':
+        if (note) {
+          const field = document.activeElement
+          setNetwork({ returnFocus: field instanceof HTMLElement && field !== document.body ? field : null })
+        }
+        break
+      case 'insert-note':
+        if (!previewing && note) window.dispatchEvent(new Event('qimo-insert-link'))
+        break
+      case 'find-note':
+        if (note) actions.findText()
+        break
       case 'new-document':
-        if (folder) return notify('请在访达中新建 .md 文件，栖墨会自动更新目录')
+        if (folder) return newFile(folder.id, file?.path.split('/').slice(0, -1).join('/') || '')
         actions.createDoc(null)
         break
       case 'open-folder':
@@ -214,7 +280,8 @@ export default function App() {
 
   return (
     <>
-      <div className="workspace" inert={blocked ? '' : undefined}>
+      <div {...displayProps(config)} className={'workspace' + (focused ? ' focused' : '')}
+        data-keep-tools={config.focusToolbar || undefined} inert={blocked ? '' : undefined}>
         {loaded && !book && !folder && !folders.roots.length ? (
           <StartPage
             onCreate={actions.addBook}
@@ -229,7 +296,7 @@ export default function App() {
               <LibrarySidebar
                 hasUpdate={!!updates.release}
                 folders={folderNav}
-                visible={sidebar}
+                visible={sidebar && !focused}
                 workspace={workspace}
                 activeId={active?.id ?? null}
                 activeTitle={active?.title ?? ''}
@@ -254,6 +321,16 @@ export default function App() {
               />
             )}
             <main className="desk" inert={busy && (!navigating || progress) ? '' : undefined}>
+              {!focused && <TabStrip tabs={actions.tabs}
+                title={file ? file.path.split('/').pop() : showDoc ? title : undefined}
+                state={file ? file.conflict || file.failed ? 'failed' : file.dirty ? 'dirty' : 'clean' : state}
+                onActivate={actions.activate} onClose={actions.closeTabs} onNew={() => command('new-tab')}
+                onReveal={async (target) => {
+                  setSidebar(true)
+                  await actions.goTo(target)
+                  window.dispatchEvent(new CustomEvent('qimo-reveal-note', { detail: target }))
+                }} notify={notify} />}
+              {focused && <div className="focus-reveal" />}
               <header className="topline">
                 <button
                   className="small-button"
@@ -343,7 +420,35 @@ export default function App() {
                       <ListTree />
                     </button>
                   )}
-                  {!sidebar && (
+                  {(showDoc || file) && <>
+                    {!previewing && <button className="small-button" title={'插入文档链接 ' + hint('insert-note')}
+                      aria-label="插入文档链接" onMouseDown={(e) => e.preventDefault()} onClick={() => command('insert-note')}>
+                      <Link2 />
+                    </button>}
+                    <button
+                      className="small-button knowledge-button"
+                      title={'知识网络 ' + hint('references')}
+                      aria-label="知识网络"
+                      aria-haspopup="dialog"
+                      aria-expanded={showLinks}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => command('references')}
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                        <path d="M7 5h10M17 7 7 16m3 2h7" />
+                        <circle cx="5" cy="5" r="3" fill="var(--paper)" />
+                        <circle cx="19" cy="5" r="3" fill="#ffda70" />
+                        <circle cx="6" cy="18" r="4" fill="var(--paper)" />
+                        <circle cx="19" cy="18" r="3" fill="var(--paper)" />
+                      </svg>
+                      <span>知识网络</span>
+                    </button>
+                    <button className="small-button" aria-pressed={focused}
+                      title={(focused ? '退出专注模式 ' : '专注模式 ') + hint('focus')}
+                      aria-label={focused ? '退出专注模式' : '专注模式'}
+                      onMouseDown={(e) => e.preventDefault()} onClick={() => command('focus')}><Focus /></button>
+                  </>}
+                  {(!sidebar || focused) && (
                     <button
                       className="small-button"
                       title="设置"
@@ -380,7 +485,13 @@ export default function App() {
                   onCreate={actions.createDoc}
                 />
               )}
-              {folder ? (
+              {blank ? (
+                <section className="empty blank-tab">
+                  <button onClick={() => command('search')}><Search size={17} /> 搜索文档 <small>{hint('search')}</small></button>
+                  <button onClick={() => command('recent')}><History size={17} /> 最近访问</button>
+                  <button onClick={() => command('new-document')}><FilePenLine size={17} /> {folder ? '新建 Markdown 文件' : '新建文档'} <small>{hint('new-document')}</small></button>
+                </section>
+              ) : folder ? (
                 <MarkdownPage
                   folder={folder}
                   file={file}
@@ -389,7 +500,7 @@ export default function App() {
                   onInput={actions.editMarkdown}
                   onComposition={actions.composeMarkdown}
                   onResolve={actions.resolveDraft}
-                  onOpen={actions.openFile}
+                  onOpen={actions.openMarkdownLink}
                   onPreview={setPreview}
                   subscribe={actions.subscribeFolder}
                   onFail={notify}
@@ -444,6 +555,18 @@ export default function App() {
           </>
         )}
       </div>
+      {focused && <FocusHint hidden={!!blocked} />}
+      {network && note && (
+        <KnowledgeNetwork
+          source={{ ...note, title: file ? note.title : title || '未命名文档' }}
+          returnFocus={network.returnFocus}
+          flush={actions.flush}
+          navigate={actions.goTo}
+          onClose={() => setNetwork(undefined)}
+        />
+      )}
+      <ReferenceTools onCreate={actions.createLinked} flush={actions.flush} />
+      <BatchDialog flush={actions.flush} onChanged={actions.afterBatch} />
       {moving && (
         <MoveDocument
           doc={moving}
@@ -474,11 +597,19 @@ export default function App() {
           onClose={actions.closePanel}
           onSwitchSettings={actions.openPanel}
           onFail={notify}
-          onOpen={actions.openResult}
+          books={workspace.books}
+          folders={folders.roots}
+          baseId={workspace.baseId}
+          folderId={folder?.id}
+          current={note}
+          onOpen={(target, newTab, match) => actions.goTo(target, newTab ? 'new' : 'current', match && {
+            query: match.term, draft: match.draft, image: match.image, occurrence: match.occurrence,
+          })}
           onSetTheme={setTheme}
           onRestore={actions.restore}
           onPurge={(doc) => actions.removeDoc(doc, true)}
           onBackup={actions.backup}
+          onCleanup={actions.cleanupMedia}
           onRecover={actions.recover}
         />
       )}
@@ -542,5 +673,21 @@ export default function App() {
         )
       )}
     </>
+  )
+}
+
+function FocusHint({ hidden }: { hidden: boolean }) {
+  const [visible, setVisible] = useState(true)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(false), 3200)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  if (hidden || !visible) return null
+  return (
+    <div className="notice focus-hint" role="status">
+      <Focus size={16} aria-hidden="true" />
+      <span>按 <kbd>Esc</kbd> 退出专注模式</span>
+    </div>
   )
 }

@@ -5,6 +5,7 @@ import { origin, serveApp } from './webkit.mjs'
 
 function installBooks() {
   const names = ['技术笔记', '生活手记', '读书摘录', '设计灵感', '旅行地图', '摄影练习', '项目记录', '随笔']
+  if (location.search === '?delete') names.length = 2
   const books = names.map((name, i) => ({ name, id: i + 1, hasDocuments: i < 2 }))
   const tree = [
     ['开发环境'],
@@ -53,7 +54,7 @@ function installBooks() {
   window.__TAURI_INTERNALS__ = {
     async invoke(command, args) {
       window.calls.push(command)
-      const baseId = args?.baseId
+      const baseId = args?.baseId ?? books[0]?.id ?? null
       const key = 'test.icon.' + baseId
       switch (command) {
         case 'load_workspace':
@@ -62,14 +63,14 @@ function installBooks() {
               ...book,
               hasIcon: !!localStorage.getItem('test.icon.' + book.id),
             })),
-            baseId: baseId || 1,
-            activeId: baseId === 2 ? 1000 : baseId === 3 ? null : 6,
-            docs: baseId === 2 ? batch() : baseId === 3 ? [] : notes.filter((item) => !item.parentId),
-            initialChildren: !baseId || baseId === 1 ? notes.filter((item) => item.parentId) : undefined,
+            baseId,
+            activeId: baseId === 2 ? 1000 : baseId === 1 ? 6 : null,
+            docs: baseId === 2 ? batch() : baseId === 1 ? notes.filter((item) => !item.parentId) : [],
+            initialChildren: baseId === 1 ? notes.filter((item) => item.parentId) : undefined,
             ancestors: [],
           }
         case 'book_overview':
-          if (!baseId) {
+          if (!args.baseId) {
             window.cancelled = true
             return null
           }
@@ -96,10 +97,13 @@ function installBooks() {
           window.bookWrites.push([command, args])
           books.find((book) => book.id === args.id).name = args.name
           return
+        case 'cleanup_unused_media':
+          window.cleanups = (window.cleanups || 0) + 1
+          return 3
         case 'delete_book': {
           window.bookWrites.push([command, args])
           const index = books.findIndex((book) => book.id === args.id)
-          if (index < 0 || books[index].hasDocuments) throw new Error('仅可删除空知识库')
+          if (index < 0) throw new Error('知识库不存在')
           books.splice(index, 1)
           return
         }
@@ -126,13 +130,13 @@ const button = (name) => page.getByRole('button', { name, exact: true })
 const title = page.locator('input.page-title:visible')
 const sidebar = page.locator('.tree')
 const list = page.locator('.catalog')
-const leftToggle = page.locator('.directory button')
+const leftToggle = page.locator('.directory .tree-toggle')
 const rightToggle = page.locator('.catalog-heading button')
 const home = page.locator('.book-home')
 const image = home.locator('.book-icon img')
 const dialog = page.locator('.book-icon-dialog')
 const shelfMenu = page.locator('.shelf-menu')
-const manageItems = ['重命名知识库', '导出', '删除知识库']
+const manageItems = ['批量管理', '重命名知识库', '导出', '删除知识库']
 const previews = process.env.QIMO_PREVIEWS
 
 async function preview(name) {
@@ -222,9 +226,41 @@ async function checkShelfMenus() {
   await shelfMenu.waitFor({ state: 'hidden' })
 
   await button('打开知识库 技术笔记').click({ button: 'right' })
-  assert.ok(await shelfMenu.locator('button').filter({ hasText: '删除知识库' }).isDisabled())
-  await page.keyboard.press('Escape')
+  await shelfMenu.getByText('删除知识库').click()
+  await checkWarning('技术笔记')
+  await button('取消').click()
+  assert.deepEqual(await page.evaluate(() => window.bookWrites), [])
   await shelfMenu.waitFor({ state: 'hidden' })
+}
+
+async function checkWarning(name) {
+  const text = await page.locator('.confirm p').innerText()
+  for (const word of [name, '文档', '草稿', '回收站', '图片', '附件']) {
+    assert.ok(text.includes(word), text)
+  }
+  assert.match(text, /无法恢复|不可恢复|不能恢复|不可撤销/)
+  assert.ok(await button('取消').evaluate((el) => el === document.activeElement))
+}
+
+async function checkDeleteBooks() {
+  await page.goto(origin + '/?delete')
+  await title.waitFor()
+  await page.locator('.tree-heading .book').click()
+  await page.locator('.popup.books').getByText('删除知识库').click()
+  await checkWarning('技术笔记')
+  await page.locator('.confirm .destructive').click()
+  await button('打开知识库 技术笔记').waitFor({ state: 'detached' })
+  const last = button('打开知识库 生活手记')
+  assert.equal(await last.getAttribute('aria-current'), 'true')
+  await last.click({ button: 'right' })
+  await shelfMenu.getByText('删除知识库').click()
+  await checkWarning('生活手记')
+  await page.locator('.confirm .destructive').click()
+  await page.getByText('欢迎使用栖墨').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.bookWrites), [
+    ['delete_book', { id: 1 }],
+    ['delete_book', { id: 2 }],
+  ])
 }
 
 async function checkOtherBook() {
@@ -258,6 +294,13 @@ async function checkOtherBook() {
   await page.locator('.confirm .destructive').click()
   await renamed.waitFor({ state: 'detached' })
   assert.deepEqual(await writes(), [rename, ['delete_book', { id: 3 }]])
+  const populated = button('打开知识库 生活手记')
+  await populated.click({ button: 'right' })
+  await shelfMenu.getByText('删除知识库').click()
+  await checkWarning('生活手记')
+  await page.locator('.confirm .destructive').click()
+  await populated.waitFor({ state: 'detached' })
+  assert.deepEqual((await writes()).at(-1), ['delete_book', { id: 2 }])
   assert.equal(await title.inputValue(), original)
   assert.equal(await button('打开知识库 技术笔记').getAttribute('aria-current'), 'true')
   assert.deepEqual(await visits(), before)
@@ -276,6 +319,16 @@ try {
   assert.equal(await list.locator('time').count(), 24)
   assert.equal(await title.count(), 0)
   await checkShelfMenus()
+
+  await button('打开设置').click()
+  const cleanup = page.locator('.settings').getByRole('button', { name: '清理未引用资源' })
+  await cleanup.click()
+  await page.locator('.confirm').getByText('取消').click()
+  assert.equal(await page.evaluate(() => window.cleanups), undefined)
+  await cleanup.click()
+  await page.locator('.confirm .destructive').click()
+  await page.waitForFunction(() => window.cleanups === 1)
+  await page.locator('.modal [aria-label="关闭"]').click()
 
   const leftRows = sidebar.locator('.document')
   const rightRows = list.locator('.catalog-link')
@@ -440,6 +493,7 @@ try {
   await button('打开知识库 生活手记').click()
   await home.getByText('100,000 篇文档').waitFor()
   assert.equal(await page.evaluate(() => window.cancelled), true)
+  await checkDeleteBooks()
   assert.deepEqual(errors, [])
   console.log('Book menus, independent trees, shared document edits, virtual catalog, save guard and icons passed')
 } catch (error) {

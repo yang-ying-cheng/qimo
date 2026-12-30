@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { listTargets } from '../batch'
+import type { Note, NoteRef } from '../note'
 import { externalStore } from '../externalStore'
 import type { FolderNavigation } from '../folderTypes'
 
@@ -127,7 +129,8 @@ function createFolderTree(id: string) {
     }
   }
 
-  function windowRows(first: number, last: number) {
+  function windowRows(first: number, last: number,
+    span?: (branch: Branch, start: number, end: number) => void) {
     const rows: Row[] = []
     const branches: Branch[] = []
     const visible = new Map<Branch, Set<number>>()
@@ -143,7 +146,9 @@ function createFolderTree(id: string) {
           focus = start + reveal.index
         }
         const until = Math.min(end, last - start)
-        for (let index = Math.max(offset, first - start); index < until; index++) {
+        const begin = Math.max(offset, first - start)
+        if (span && begin < until) span(branch, begin, until)
+        for (let index = begin; !span && index < until; index++) {
           rows.push({ branch, depth, index })
           if (!visible.has(branch)) visible.set(branch, new Set())
           visible.get(branch)!.add(pageStart(index))
@@ -181,7 +186,24 @@ function createFolderTree(id: string) {
     return { rows, total, focus, load }
   }
 
+  // Selection follows visible order across expanded branches. Do not pin
+  // off-screen page objects or enumerate the rest of a wide folder.
+  async function range(first: number, last: number) {
+    const spans: { directory: string; start: number; end: number }[] = []
+    windowRows(first, last + 1, (branch, start, end) => spans.push({ directory: branch.path, start, end }))
+    const notes: Note[] = []
+    for (const { directory, start, end } of spans) {
+      for (let offset = start; offset < end; offset += 100000) {
+        const limit = Math.min(100000, end - offset)
+        const rows = await listTargets({ folderId: id }, { directory }, offset, limit, true)
+        for (const row of rows) if (row.path) notes.push({ folderId: id, path: row.path, title: row.title })
+      }
+    }
+    return notes
+  }
+
   return {
+    range,
     useRevision: revision.useValue,
     expanded: () => root.children.size > 0,
     windowRows,
@@ -219,6 +241,19 @@ export function useFolderTree(
   )
 
   useLayoutEffect(() => subscribe(tree.invalidate), [subscribe, tree])
+  useLayoutEffect(() => {
+    function reveal(event: Event) {
+      const note = (event as CustomEvent<NoteRef>).detail
+      if (note.folderId === id) tree.seek(note.path)
+    }
+    const refresh = () => tree.invalidate([])
+    window.addEventListener('qimo-reveal-note', reveal)
+    window.addEventListener('qimo-batch-changed', refresh)
+    return () => {
+      window.removeEventListener('qimo-reveal-note', reveal)
+      window.removeEventListener('qimo-batch-changed', refresh)
+    }
+  }, [id, tree])
   useLayoutEffect(() => {
     const el = viewport.current
     if (!visible || !el) return
@@ -258,6 +293,7 @@ export function useFolderTree(
     viewport,
     setTop,
     rows,
+    start,
     before: Math.min(start, total) * rowHeight,
     after: Math.max(0, total - end) * rowHeight,
   }

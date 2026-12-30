@@ -1,0 +1,50 @@
+.search-find {
+  position: fixed;
+  z-index: 1250;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 7px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 4px 20px #0002;
+  font-size: 13px;
+}
+.search-find input {
+  width: min(170px, 28vw);
+  font: inherit;
+  padding: 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  outline: none;
+}
+.search-find span {
+  color: var(--muted);
+  margin: 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+.search-find button {
+  padding: 3px 6px;
+  color: inherit;
+  background: transparent;
+  font-size: 15px;
+  border: none;
+  border-radius: 4px;
+}
+.search-find button:hover {
+  background: var(--hover);
+}
+.search-highlight > div {
+  position: fixed;
+  z-index: 100;
+  pointer-events: none;
+  background: #ffbd2770;
+  border-radius: 2px;
+}
+.search-highlight .picture-hit {
+  outline: 2px solid var(--accent);
+  background: transparent;
+}

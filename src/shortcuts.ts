@@ -28,6 +28,14 @@ const application = group('应用', [
   ['sidebar', '切换侧栏', 'Cmd+Shift+KeyL'],
   ['outline', '切换大纲', 'Cmd+Shift+KeyO'],
   ['reading', '切换编辑与阅读', 'Cmd+Shift+KeyE'],
+  ['new-tab', '新建标签页', 'Cmd+KeyT'],
+  ['close-tab', '关闭标签页', 'Cmd+KeyW'],
+  ['restore-tab', '重新打开关闭的标签页', 'Cmd+Shift+KeyT'],
+  ['next-tab', '下一个标签页', 'Ctrl+Tab'],
+  ['previous-tab', '上一个标签页', 'Ctrl+Shift+Tab'],
+  ['focus', '专注模式', 'Cmd+Shift+F11'],
+  ['references', '知识网络', 'Cmd+Ctrl+KeyB'],
+  ['insert-note', '插入文档链接', 'Cmd+Shift+KeyK'],
   ['recent', '最近访问', ''],
   ['trash', '回收站', ''],
   ['backup', '备份数据', ''],
@@ -111,6 +119,8 @@ export const shortcuts: Shortcut[] = [
 ]
 
 const keyLabels: Record<string, string> = {
+  Tab: 'Tab',
+  F11: 'F11',
   Enter: '↩',
   Comma: ',',
   Period: '.',
@@ -127,7 +137,6 @@ const keyLabels: Record<string, string> = {
 const modifiers: Record<string, string> = { Cmd: '⌘', Ctrl: '⌃', Alt: '⌥', Shift: '⇧' }
 const reserved = new Set([
   'Cmd+KeyQ',
-  'Cmd+KeyW',
   'Cmd+KeyH',
   'Cmd+KeyM',
   'Cmd+Alt+KeyH',
@@ -179,10 +188,12 @@ function invalid(key: string, id: string) {
 function load(): Bindings {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) || '{}')
-    // Keep an existing custom Cmd+R when upgrading from a version without Publish.
+    // Upgrades must not take a combination already assigned by the user.
     const values = { ...defaults }
-    if (!Object.hasOwn(saved, 'publish') && Object.values(saved).includes(defaults.publish))
-      values.publish = ''
+    const custom = new Set(Object.values(saved))
+    for (const item of application) {
+      if (!Object.hasOwn(saved, item.id) && custom.has(item.key)) values[item.id] = ''
+    }
     const used = new Set(reserved)
     for (const item of shortcuts) {
       const key = !item.fixed && Object.hasOwn(saved, item.id) ? saved[item.id] : values[item.id]

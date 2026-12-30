@@ -252,3 +252,36 @@
     width: 21px;
   }
 }
+.library .directory .batch-enter {
+  margin-left: auto;
+}
+.library .directory .batch-manage {
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.library .directory :is(.batch-all, .batch-manage) {
+  padding: 4px;
+}
+.library .row:has([aria-checked='true']) {
+  background: var(--tint);
+}
+.library .row .batch-box {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 3px;
+  border: 1px solid var(--muted);
+  pointer-events: none;
+}
+.library [aria-checked='true'] .batch-box {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.library .row .batch-box svg {
+  color: var(--paper);
+  stroke-width: 2.5;
+}

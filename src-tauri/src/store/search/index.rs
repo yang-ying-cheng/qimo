@@ -39,7 +39,7 @@ struct Block {
 }
 
 #[derive(Default)]
-pub(in crate::store) struct Candidates {
+pub(crate) struct Candidates {
     pub titles: Option<Vec<i64>>,
     pub bodies: Option<Vec<i64>>,
 }

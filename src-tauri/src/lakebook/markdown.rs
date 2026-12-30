@@ -1,14 +1,15 @@
 //! Import snapshots live in the short-lived worker. Group and note paths are
 //! indexed once. Snapshotting to disk keeps memory bounded by the active note
 //! and lets the second pass resolve forward links without rereading live files.
+mod catalog;
 mod render;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use super::{Book, DbResult, Media, Node, Plan, Progress, Report};
 use crate::folders;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{BufWriter, Read, Write},
     os::unix::fs::FileExt,
@@ -21,36 +22,8 @@ pub(super) struct Folder {
     nodes: Vec<Node>,
     offsets: Vec<u64>,
     snapshot: File,
-}
-
-fn catalog(root: &Path) -> DbResult<Vec<Node>> {
-    let mut stack = vec![(PathBuf::new(), None)];
-    let mut nodes = Vec::new();
-    while let Some((relative, parent)) = stack.pop() {
-        let dir = root.join(&relative);
-        if dir.canonicalize()? != dir {
-            return Err("导入时目录路径发生变化".into());
-        }
-        for item in folders::entries(&dir)? {
-            let path = relative.join(&item.name);
-            let (title, slug) = if item.directory {
-                stack.push((path, Some(nodes.len())));
-                (item.name, None)
-            } else {
-                let title = path.file_stem().unwrap().to_string_lossy().into_owned();
-                (title, Some(path.to_string_lossy().into_owned()))
-            };
-            nodes.push(Node {
-                title,
-                slug,
-                parent,
-            });
-        }
-    }
-    if !nodes.iter().any(|node| node.slug.is_some()) {
-        return Err("文件夹中没有可导入的 .md 文件".into());
-    }
-    Ok(nodes)
+    aliases: HashMap<String, String>,
+    attachments: HashSet<String>,
 }
 
 fn read_note(path: &Path) -> DbResult<String> {
@@ -86,7 +59,12 @@ impl Plan<Folder> {
             ..Default::default()
         };
         progress.begin("读取 Markdown 目录", 0, report);
-        let nodes = catalog(&root)?;
+        let (nodes, attachments) = catalog::read(&root)?;
+        let documents = nodes
+            .iter()
+            .filter_map(|node| node.slug.as_deref())
+            .collect();
+        let mut aliases = HashMap::new();
         let mut snapshot = BufWriter::new(tempfile::tempfile()?);
         let mut offsets = Vec::with_capacity(nodes.len() + 1);
         let mut offset = 0;
@@ -99,7 +77,15 @@ impl Plan<Folder> {
                     format!("无法读取《{relative}》，请确认文件可读并采用 UTF-8 编码。{e}")
                 })?;
                 let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-                render::scan(&root, index, relative, text, &mut media)?;
+                render::scan(
+                    &root,
+                    index,
+                    relative,
+                    text,
+                    &mut media,
+                    (&documents, &mut aliases),
+                    &attachments,
+                )?;
                 snapshot.write_all(text.as_bytes())?;
                 offset += text.len() as u64;
                 progress.documents += 1;
@@ -113,6 +99,8 @@ impl Plan<Folder> {
             nodes,
             offsets,
             snapshot: snapshot.into_inner()?,
+            aliases,
+            attachments,
         };
         Ok(Self {
             book,
@@ -150,6 +138,8 @@ impl Book for Folder {
             std::str::from_utf8(&bytes)?,
             media,
             targets,
+            &self.aliases,
+            &self.attachments,
         );
         Ok((lake, text, None))
     }

@@ -4,6 +4,7 @@
 mod index;
 use super::{DbResult, Document, Entry, PAGE_SIZE};
 pub(super) use index::Cache;
+pub(crate) use index::Candidates;
 use rusqlite::{params, Connection};
 use std::fmt::Write;
 
@@ -33,6 +34,14 @@ fn mix(mut token: u64) -> u64 {
     token ^ (token >> 31)
 }
 
+pub(crate) fn query_bits(text: &str) -> Vec<usize> {
+    tokens(text).take(32).flat_map(bit_positions).collect()
+}
+
+pub(crate) fn query_tokens(text: &str) -> Vec<u64> {
+    tokens(text).take(32).collect()
+}
+
 fn bit_positions(token: u64) -> [usize; 3] {
     let token = mix(token);
     [
@@ -48,7 +57,7 @@ fn bit_index(position: usize, byte_len: usize) -> usize {
     ((position & 0x1f_ffff) * byte_len) >> 18
 }
 
-fn may_match(bytes: &[u8], bits: &[usize]) -> bool {
+pub(crate) fn may_match(bytes: &[u8], bits: &[usize]) -> bool {
     !bytes.is_empty()
         && bits.iter().all(|pos| {
             let bit = bit_index(*pos, bytes.len());
@@ -56,7 +65,7 @@ fn may_match(bytes: &[u8], bits: &[usize]) -> bool {
         })
 }
 
-pub(super) fn signature(text: &str) -> Vec<u8> {
+pub(crate) fn signature(text: &str) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -99,7 +108,7 @@ pub(super) fn rebuild(conn: &Connection) -> DbResult<()> {
 
 // Fold only one window at a time. ASCII folding preserves byte offsets.
 // Overlap by the query length so a match spanning a window is never lost.
-fn find_folded(text: &str, needle: &str, scratch: &mut String) -> Option<usize> {
+pub(crate) fn find_folded(text: &str, needle: &str, scratch: &mut String) -> Option<usize> {
     let window = (64 * 1024).max(needle.len().saturating_mul(2));
     let mut start = 0;
     while text.len() - start >= needle.len() {
@@ -138,7 +147,7 @@ fn folded_windows_preserve_first_match_and_utf8_boundaries() {
     assert_eq!(find_folded(&text, &query, &mut scratch), Some(120000));
 }
 
-fn snippet(text: &str, at: usize, length: usize) -> String {
+pub(crate) fn snippet(text: &str, at: usize, length: usize) -> String {
     let begin = text[..at]
         .char_indices()
         .rev()
@@ -214,7 +223,7 @@ fn run_query(
         return Ok(Vec::new());
     }
 
-    let terms: Vec<_> = tokens(&needle).take(32).collect();
+    let terms: Vec<_> = query_tokens(&needle);
     let filtered = match cache {
         Some(cache) => cache.candidates(conn, &terms)?,
         None => index::Candidates::default(),

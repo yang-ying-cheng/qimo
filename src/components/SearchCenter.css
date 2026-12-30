@@ -1,0 +1,115 @@
+.modal.search-modal {
+  width: min(880px, 94vw);
+  display: flex;
+  flex-direction: column;
+}
+.search-modal .search-filters,
+.search-modal .search-selection,
+.search-modal .search-results .row,
+.search-history > div,
+.search-settings label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.search-filters,
+.search-selection {
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+}
+.search-settings select,
+.search-filters select {
+  font: inherit;
+  font-size: 13px;
+  max-width: 180px;
+  color: var(--ink);
+  background-color: var(--paper);
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  padding: 5px 8px;
+}
+.search-modal .search-filters button,
+.search-modal .search-selection button:last-child {
+  margin-left: auto;
+}
+.search-results {
+  min-height: 0;
+  display: flex;
+  max-height: 53vh;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.search-results .list {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.search-modal .search-preview {
+  display: flex;
+  flex-direction: column;
+  width: 39%;
+  border-left: 1px solid var(--line);
+  padding: 10px 0 0 18px;
+  margin-left: 12px;
+  gap: 6px;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+.search-modal .search-preview > h3 {
+  margin-bottom: 2px;
+  font-size: 16px;
+}
+.search-preview > div {
+  white-space: pre-wrap;
+  margin-top: 10px;
+  line-height: 1.75;
+  font-size: 13px;
+  overflow: auto;
+  flex: 1;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.search-preview > button {
+  align-self: flex-end;
+}
+.search-modal .search-progress {
+  margin-bottom: 8px;
+}
+.search-modal .search-help {
+  background: var(--panel);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+.search-modal .search-history {
+  padding: 0 20px 10px;
+}
+.search-history > div,
+.search-settings label {
+  justify-content: space-between;
+}
+.search-history button:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.search-settings {
+  border-top: 1px solid var(--line);
+  margin-top: 18px;
+  padding-top: 18px;
+}
+.search-settings label {
+  min-height: 34px;
+  cursor: pointer;
+}
+.search-settings input,
+.search-results input {
+  accent-color: var(--accent);
+}
+.search-settings .actions {
+  font-size: 13px;
+}
+@media (max-width: 680px) {
+  .search-modal .search-preview {
+    display: none;
+  }
+}

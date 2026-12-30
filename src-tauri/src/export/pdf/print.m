@@ -1,6 +1,51 @@
 #import <AppKit/AppKit.h>
+#import <CoreImage/CoreImage.h>
 #import <PDFKit/PDFKit.h>
 #import <WebKit/WebKit.h>
+
+// Lake's crop is normalized, top-left first, on the EXIF-oriented original.
+// Core Image works bottom-up. Crop before applying Lake's counterclockwise turns.
+int qimo_prepare_print_image(const char *source, const char *destination,
+                             const double crop[4], unsigned turns) {
+    @autoreleasepool {
+        CIImage *image = [CIImage imageWithContentsOfURL:[NSURL fileURLWithPath:@(source)]
+                                                options:@{kCIImageApplyOrientationProperty: @YES}];
+        if (!image || turns > 3) return 0;
+        CGRect extent = image.extent;
+        // Round inward to keep even partially hidden border pixels out of the PDF.
+        double left = ceil(crop[0] * extent.size.width);
+        double top = ceil(crop[1] * extent.size.height);
+        double right = floor(crop[2] * extent.size.width);
+        double bottom = floor(crop[3] * extent.size.height);
+        if (right <= left || bottom <= top) return 0;
+        CGRect visible = CGRectMake(CGRectGetMinX(extent) + left, CGRectGetMaxY(extent) - bottom,
+                                    right - left, bottom - top);
+        image = [image imageByCroppingToRect:visible];
+        const int orientations[] = {
+            kCGImagePropertyOrientationUp, kCGImagePropertyOrientationLeft,
+            kCGImagePropertyOrientationDown, kCGImagePropertyOrientationRight,
+        };
+        image = [image imageByApplyingOrientation:orientations[turns]];
+
+        // Reuse one context in the short-lived worker. Render directly to a
+        // lossless file, without retaining source metadata or intermediate images.
+        static CIContext *context;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            context = [CIContext contextWithOptions:@{
+                kCIContextCacheIntermediates: @NO,
+                kCIContextWorkingFormat: @(kCIFormatRGBA8),
+                kCIContextWorkingColorSpace: (__bridge id)NSColorSpace.sRGBColorSpace.CGColorSpace,
+            }];
+        });
+        return [context writePNGRepresentationOfImage:[image imageBySettingProperties:@{}]
+                                                toURL:[NSURL fileURLWithPath:@(destination)]
+                                               format:kCIFormatRGBA8
+                                           colorSpace:NSColorSpace.sRGBColorSpace.CGColorSpace
+                                              options:@{}
+                                                error:nil];
+    }
+}
 
 // Runs on the application's main thread, after the export worker has exited.
 int qimo_present_print(const char *path, const char *title) {

@@ -24,7 +24,7 @@ pub struct Page {
     pub(super) positions: Option<Vec<Option<usize>>>,
 }
 
-pub(super) fn verify(path: &Path) -> Result<()> {
+pub(crate) fn verify(path: &Path) -> Result<()> {
     if !path.is_absolute() || path.canonicalize().map_err(io_error)? != path {
         return Err("本地目录包含符号链接".into());
     }

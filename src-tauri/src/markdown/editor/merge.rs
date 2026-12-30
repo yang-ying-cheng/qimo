@@ -81,15 +81,101 @@ fn blocks(lake: &str) -> Result<Vec<Block<'_>>> {
     Ok(result)
 }
 
-// A text edit may share a block with noncanonical syntax, for instance
-// "__strong__", a setext heading or a tilde fence. Apply only the changed run
-// when the surrounding text identifies its location in the source.
+// Lake renders both soft and hard breaks as <br>. Align lines before
+// applying edits so repeated text in another line can never win a match.
 fn patch(raw: &str, before: &str, after: &str) -> String {
     if before == after {
         return raw.to_owned();
     }
     if raw == before || before.is_empty() || after.is_empty() {
         return after.to_owned();
+    }
+
+    // A setext underline belongs to the heading, not to an editable line.
+    if let Some((title, marker)) = raw.rsplit_once('\n') {
+        let prefix = match marker.trim().as_bytes() {
+            [b'=', rest @ ..] if rest.iter().all(|&b| b == b'=') => "# ",
+            [b'-', rest @ ..] if rest.iter().all(|&b| b == b'-') => "## ",
+            _ => "",
+        };
+        if !prefix.is_empty() && before.starts_with(prefix) && after.starts_with(prefix) {
+            let mut text = patch_lines(title, &before[prefix.len()..], &after[prefix.len()..]);
+            text.push_str(&raw[title.len()..]);
+            return text;
+        }
+    }
+    patch_lines(raw, before, after)
+}
+
+fn patch_lines(raw: &str, mut old: &str, mut new: &str) -> String {
+    let mut source = raw;
+    if source.split('\n').count() != old.split('\n').count() {
+        return new.to_owned();
+    }
+
+    // Keep unchanged lines on both sides even if the edit added a line
+    // inside a fenced block, or removed a line from a paragraph.
+    let mut prefix = "";
+    let mut suffix = "";
+    while let (Some((_, s)), Some((a, b)), Some((c, d))) = (
+        source.split_once('\n'),
+        old.split_once('\n'),
+        new.split_once('\n'),
+    ) {
+        if a != c {
+            break;
+        }
+        prefix = &raw[..raw.len() - s.len()];
+        (source, old, new) = (s, b, d);
+    }
+    while let (Some((s, _)), Some((a, b)), Some((c, d))) = (
+        source.rsplit_once('\n'),
+        old.rsplit_once('\n'),
+        new.rsplit_once('\n'),
+    ) {
+        if b != d {
+            break;
+        }
+        suffix = &raw[prefix.len() + s.len()..];
+        (source, old, new) = (s, a, c);
+    }
+
+    let mut out = String::with_capacity(raw.len());
+    out.push_str(prefix);
+    let mut source = source.split('\n');
+    let mut old = old.split('\n');
+    let mut new = new.split('\n').peekable();
+    while let Some(mut edited) = new.next() {
+        let more = new.peek().is_some();
+        if let (Some(line), Some(mut original)) = (source.next(), old.next()) {
+            if (more || !suffix.is_empty())
+                && !line.ends_with("  ")
+                && original.ends_with("  ")
+                && edited.ends_with("  ")
+            {
+                original = &original[..original.len() - 2];
+                edited = &edited[..edited.len() - 2];
+            }
+            patch_line(&mut out, line, original, edited);
+        } else {
+            out.push_str(edited);
+        }
+        if more {
+            out.push('\n');
+        }
+    }
+    out.push_str(suffix);
+    out
+}
+
+fn patch_line(out: &mut String, raw: &str, before: &str, after: &str) {
+    if before == after {
+        out.push_str(raw);
+        return;
+    }
+    if raw == before || before.is_empty() || after.is_empty() {
+        out.push_str(after);
+        return;
     }
     let start: usize = before
         .chars()
@@ -106,48 +192,36 @@ fn patch(raw: &str, before: &str, after: &str) -> String {
         .sum();
     let end = before.len() - common;
     let removed = &before[start..end];
-    let added = &after[start..after.len() - common];
-    let mut result = raw.to_owned();
-    let index = if end > 0 && raw.starts_with(&before[..end]) {
-        start
-    } else if start < before.len() && raw.ends_with(&before[start..]) {
-        raw.len() - before[start..].len()
-    } else {
-        // Prefer the closest matching context, never guess between duplicates.
-        let context = |(a, b): &(char, char)| a == b || (*a == '_' && *b == '*');
-        let mut best = None;
-        let mut score = 0;
-        for (i, _) in raw.match_indices(removed) {
-            let left = raw[..i]
-                .chars()
-                .rev()
-                .zip(before[..start].chars().rev())
-                .take(24)
-                .take_while(context)
-                .count();
-            let right = raw[i + removed.len()..]
-                .chars()
-                .zip(before[end..].chars())
-                .take(24)
-                .take_while(context)
-                .count();
-            let n = left + right;
-            if n > score {
-                score = n;
-                best = Some(i);
-            } else if n == score {
-                best = None;
-            }
-        }
-        // Structural edits such as converting a list to a quote require a new
-        // serialization of this block only.
-        let Some(i) = best else {
-            return after.to_owned();
-        };
-        i
+
+    // Preserve noncanonical markup only when an entire side of the edit
+    // agrees with the source. Never search for the nearest occurrence.
+    let matches = |source: &str, rendered: &str| {
+        source
+            .bytes()
+            .zip(rendered.bytes())
+            .all(|(a, b)| a == b || (a == b'_' && b == b'*'))
     };
-    result.replace_range(index..index + removed.len(), added);
-    result
+    let left = raw
+        .get(..end)
+        .filter(|s| end > 0 && s.ends_with(removed) && matches(s, &before[..end]))
+        .map(|_| start);
+    let right = raw.len().checked_sub(before.len() - start).filter(|&i| {
+        start < before.len()
+            && raw
+                .get(i..)
+                .is_some_and(|s| s.starts_with(removed) && matches(s, &before[start..]))
+    });
+    let pos = match (left, right) {
+        (Some(l), Some(r)) if l != r => None,
+        _ => left.or(right),
+    };
+    if let Some(i) = pos {
+        out.push_str(&raw[..i]);
+        out.push_str(&after[start..after.len() - common]);
+        out.push_str(&raw[i + removed.len()..]);
+    } else {
+        out.push_str(after);
+    }
 }
 
 pub(super) fn apply(

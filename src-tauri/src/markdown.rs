@@ -54,9 +54,22 @@ pub(crate) fn html_image(raw: &str) -> Option<(String, String)> {
 }
 
 pub(crate) fn events(text: &str) -> impl Iterator<Item = Event<'_>> {
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_WIKILINKS;
     Parser::new_ext(text, options).map(|event| match event {
+        Event::Start(pulldown_cmark::Tag::Link {
+            link_type: pulldown_cmark::LinkType::WikiLink { .. },
+            dest_url,
+            title,
+            id,
+        }) => Event::Start(pulldown_cmark::Tag::Link {
+            link_type: pulldown_cmark::LinkType::Inline,
+            dest_url: format!("{}{dest_url}", crate::references::WIKI).into(),
+            title,
+            id,
+        }),
         Event::Html(raw) | Event::InlineHtml(raw) => match raw_tag(&raw) {
             Some(tag) => Event::InlineHtml(tag.into()),
             None => Event::Text(raw),

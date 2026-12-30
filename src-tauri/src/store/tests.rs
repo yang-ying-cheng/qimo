@@ -26,6 +26,107 @@ fn save(
 }
 
 #[test]
+fn deleting_book_purges_its_tree_drafts_trash_and_only_unshared_media() -> DbResult<()> {
+    let mut conn = fixture()?;
+    let scratch = Scratch::new("book-delete")?;
+    let file = scratch.0.join("attachment");
+    let media = |id: u8| -> DbResult<String> {
+        let digest: [u8; 32] = Sha256::digest([id]).into();
+        conn.execute(
+            "INSERT INTO image(id,sha256,mime_type,data) VALUES (?,?,'image/png',?)",
+            params![id, digest, [id]],
+        )?;
+        std::fs::write(&file, [id])?;
+        let key = crate::attachments::store(&conn, "附件", &file)?;
+        Ok(format!(
+            r#"<img src="qimo://localhost/images/{id}?w=100"><a href="https://qimo.invalid/attachments/{key}">附件</a>"#
+        ))
+    };
+    let body = media(1)?;
+    let draft = media(2)?.replace(
+        r#"<img src="qimo://localhost/images/2?w=100">"#,
+        r#"<card name="image" value="data:%7B%22src%22%3A%22qimo%3A%2F%2Flocalhost%2Fimages%2F2%22%7D"></card>"#,
+    );
+    let trash = media(3)?;
+    let shared_draft = media(4)?;
+    let shared_trash = media(5)?;
+    let root = tree::create(&conn, 1, None)?;
+    let content = format!("{body}{shared_draft}{shared_trash}");
+    insert_imported_body(&conn, root, &content, "删除目标")?;
+    publication::save_draft(&mut conn, root, "草稿", &draft, "")?;
+    let child = tree::create(&conn, 1, Some(root))?;
+    insert_imported_body(&conn, child, &trash, "")?;
+    tree::trash(&conn, child)?;
+    book_icon::save(&mut conn, 1, Some(&icon_png(128, 32)?))?;
+
+    // References exclusively in another book's draft or trash must survive.
+    let retained = publication::create(&mut conn, 2, None)?;
+    publication::save_draft(&mut conn, retained, "保留", &shared_draft, "")?;
+    let deleted = tree::create(&conn, 2, None)?;
+    insert_imported_body(&conn, deleted, &shared_trash, "")?;
+    tree::trash(&conn, deleted)?;
+
+    let removed = deletion::remove(&mut conn, Target::Book(1), &[])?.images;
+    assert_eq!(removed.len(), 3);
+    for id in 1..=3u8 {
+        let digest: [u8; 32] = Sha256::digest([id]).into();
+        assert!(removed.contains(&digest));
+    }
+    assert!(!conn
+        .prepare("SELECT 1 FROM knowledge_base WHERE id=1")?
+        .exists([])?);
+    assert!(!conn
+        .prepare("SELECT 1 FROM document WHERE base_id=1")?
+        .exists([])?);
+    assert!(!conn.prepare("SELECT 1 FROM book_icon")?.exists([])?);
+    assert!(!conn.prepare("PRAGMA foreign_key_check")?.exists([])?);
+    assert_eq!(
+        load_body(&conn, retained, None, true)?.content,
+        Some(shared_draft)
+    );
+    tree::restore(&mut conn, deleted)?;
+    assert_eq!(
+        load_body(&conn, deleted, None, false)?.content,
+        Some(shared_trash)
+    );
+    for table in ["image", "attachment", "attachment_chunk"] {
+        let ids = conn
+            .prepare(&format!("SELECT id FROM {table} ORDER BY id"))?
+            .query_map([], |row| row.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(ids, [4, 5], "{table}");
+    }
+    crate::attachments::verify_all(&conn)?;
+    Ok(())
+}
+
+#[test]
+fn deleting_book_rolls_back_entire_operation_and_supports_legacy_libraries() -> DbResult<()> {
+    let mut conn = fixture()?;
+    let id = tree::create(&conn, 1, None)?;
+    let lake = r#"<img src="qimo://localhost/images/1">"#;
+    insert_imported_body(&conn, id, lake, "可恢复")?;
+    conn.execute_batch(
+        "INSERT INTO image(sha256,mime_type,data) VALUES (X'01','image/png',X'02');
+         CREATE TEMP TRIGGER fail_cleanup BEFORE DELETE ON image
+         BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+    )?;
+    assert!(deletion::remove(&mut conn, Target::Book(1), &[]).is_err());
+    assert_eq!(
+        load_body(&conn, id, None, false)?.content.as_deref(),
+        Some(lake)
+    );
+    assert!(conn.prepare("SELECT 1 FROM image")?.exists([])?);
+    assert_eq!(workspace(&conn, None, None)?.books.len(), 2);
+    conn.execute_batch("DROP TRIGGER fail_cleanup")?;
+    deletion::remove(&mut conn, Target::Book(1), &[])?;
+    deletion::remove(&mut conn, Target::Book(2), &[])?;
+    assert!(workspace(&conn, None, None)?.books.is_empty());
+    assert_eq!(version(&conn)?, 2);
+    Ok(())
+}
+
+#[test]
 fn first_draft_is_reopenable_and_only_enters_body_search_on_publish() -> DbResult<()> {
     let mut conn = fixture()?;
     let id = publication::create(&mut conn, 1, None)?;
@@ -933,4 +1034,105 @@ fn restoring_same_ids_drops_the_previous_memory_filter() -> DbResult<()> {
         assert!(db.search("新正文".to_string(), 0).await?.is_empty());
         Ok::<_, Box<dyn std::error::Error>>(())
     })
+}
+
+#[test]
+fn purge_checks_shared_cards_drafts_trash_and_live_undo_then_reclaims_orphans() -> DbResult<()> {
+    let mut conn = fixture()?;
+    let scratch = Scratch::new("permanent-delete")?;
+    let file = scratch.0.join("input");
+    std::fs::write(&file, b"local bytes")?;
+    let key = crate::attachments::store(&conn, "a.txt", &file)?;
+    let payload =
+        format!(r#"{{"src":"https://qimo.invalid/attachments/{key}?name=a.txt","status":"done"}}"#);
+    let encoded =
+        percent_encoding::utf8_percent_encode(&payload, percent_encoding::NON_ALPHANUMERIC);
+    let card = format!(r#"<card type="inline" name="file" value="data:{encoded}"></card>"#);
+    assert_eq!(crate::backup::attachment_id(&card[1..]), Some(key.as_str()));
+    let link = format!(r#"<a href="https://qimo.invalid/attachments/{key}?name=b.txt">B</a>"#);
+    assert_eq!(crate::backup::attachment_id(&link[1..]), Some(key.as_str()));
+    let image = |id| format!(r#"<img src="qimo://localhost/images/{id}">"#);
+    for id in 1..=5u8 {
+        let hash: [u8; 32] = Sha256::digest([id]).into();
+        conn.execute(
+            "INSERT INTO image(id,sha256,mime_type,data) VALUES (?,?,'image/png',?)",
+            params![id, hash, [id]],
+        )?;
+    }
+    let root = tree::create(&conn, 1, None)?;
+    insert_imported_body(
+        &conn,
+        root,
+        &format!("{link}{}{}{}", image(1), image(2), image(3)),
+        "",
+    )?;
+    let child = tree::create(&conn, 1, Some(root))?;
+    publication::save_draft(&mut conn, child, "子", &image(4), "")?;
+    let other = tree::create(&conn, 2, None)?;
+    insert_imported_body(&conn, other, &image(2), "")?;
+    publication::save_draft(&mut conn, other, "共享", &format!("{card}{}", image(3)), "")?;
+    tree::trash(&conn, other)?;
+    tree::trash(&conn, root)?;
+    let kept = tree::create(&conn, 2, None)?;
+    let pins = [deletion::UndoMedia {
+        id: kept,
+        assets: vec!["1".to_owned()],
+    }];
+    let removed = deletion::remove(&mut conn, Target::Trash(root), &pins)?;
+    assert_eq!((removed.images.len(), removed.attachments), (1, 0));
+    assert!(!conn.prepare("SELECT 1 FROM image WHERE id=4")?.exists([])?);
+    assert!(!conn
+        .prepare("SELECT 1 FROM document WHERE id=?")?
+        .exists([child])?);
+    assert!(conn.prepare("SELECT 1 FROM image WHERE id=5")?.exists([])?);
+    assert_eq!(version(&conn)?, 5);
+    let removed = deletion::remove(&mut conn, Target::Unused, &pins)?;
+    assert_eq!((removed.images.len(), removed.attachments), (1, 0));
+    assert!(conn.prepare("SELECT 1 FROM image WHERE id=1")?.exists([])?);
+    publication::save_draft(&mut conn, kept, "共享草稿", &image(3), "")?;
+    publication::save_draft(&mut conn, kept, "共享草稿修改", &image(3), "")?;
+    let removed = deletion::remove(&mut conn, Target::Trash(other), &[])?;
+    assert_eq!((removed.images.len(), removed.attachments), (1, 1));
+    assert!(!conn.prepare("SELECT 1 FROM attachment_chunk")?.exists([])?);
+    assert!(conn.prepare("SELECT 1 FROM image WHERE id=3")?.exists([])?);
+    let removed = deletion::remove(&mut conn, Target::Unused, &[])?;
+    assert_eq!(removed.images.len(), 1);
+    publication::save_draft(&mut conn, kept, "无图片", "<p>文字</p>", "")?;
+    publication::publish(&mut conn, kept)?;
+    assert_eq!(
+        deletion::remove(&mut conn, Target::Unused, &[])?
+            .images
+            .len(),
+        1
+    );
+    assert!(!conn.prepare("SELECT 1 FROM image")?.exists([])?);
+    Ok(())
+}
+
+#[test]
+fn cleanup_rechecks_external_writes_and_legacy_schema_upgrades() -> DbResult<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("synthetic.db");
+    let mut conn = Connection::open(&path)?;
+    initialize(&mut conn)?;
+    conn.execute_batch(
+        "INSERT INTO knowledge_base(name) VALUES ('测试');
+        INSERT INTO image(sha256,mime_type,data) VALUES (zeroblob(32),'image/png',X'01');",
+    )?;
+    let one = tree::create(&conn, 1, None)?;
+    let url = r#"<img src="qimo://localhost/images/1">"#;
+    insert_imported_body(&conn, one, url, "")?;
+    deletion::remove(&mut conn, Target::Unused, &[])?;
+    publication::save_draft(&mut conn, one, "first", "无图片", "")?;
+    deletion::remove(&mut conn, Target::Unused, &[])?;
+    let external = Database::import_connection(&path)?;
+    let two = tree::create(&external, 1, None)?;
+    insert_imported_body(&external, two, url, "")?;
+    drop(external);
+    tree::trash(&conn, one)?;
+    assert!(deletion::remove(&mut conn, Target::Trash(one), &[])?
+        .images
+        .is_empty());
+    assert!(conn.prepare("SELECT 1 FROM image WHERE id=1")?.exists([])?);
+    Ok(())
 }

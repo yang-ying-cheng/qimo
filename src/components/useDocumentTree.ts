@@ -210,7 +210,59 @@ function createTree(
     refresh()
   }
 
+  // A pinned search match can sit beyond an unloaded page. Only fetch
+  // intervening siblings when a Shift-selection actually crosses that gap.
+  async function range(start: number, end: number) {
+    const selected: Doc[] = []
+    const snapshot = rows.slice(start, end + 1)
+    for (const row of snapshot) {
+      if ('doc' in row) {
+        selected.push(row.doc)
+        continue
+      }
+      const level = levels.get(row.parent)
+      if (!row.gap || !level?.pin) continue
+      let after = level.items.at(-1)?.id ?? null
+      while (true) {
+        const page = await readPage(row.parent, after)
+        const index = page.findIndex((doc) => doc.id === level.pin?.id)
+        for (const doc of index < 0 ? page : page.slice(0, index)) selected.push(doc)
+        if (index >= 0 || page.length < PAGE_SIZE) break
+        const next = page.at(-1)?.id ?? null
+        if (next === after) break
+        after = next
+      }
+    }
+    return selected
+  }
+
+  function reveal(id: number) {
+    const locate = () => rows.findIndex((row) => 'doc' in row && row.doc.id === id)
+    const index = locate()
+    if (index >= 0) return index
+    const parents = new Map<number, Parent>()
+    for (const [parent, level] of levels) {
+      for (const doc of level.items) parents.set(doc.id, parent)
+      if (level.pin) parents.set(level.pin.id, parent)
+    }
+    if (!parents.has(id)) return -1
+    let parent = parents.get(id)
+    while (parent != null) {
+      if (!isOpen(parent)) {
+        if (parents.get(parent) === null) expandedRoots++
+        if (defaultOpen) exceptions.delete(parent)
+        else exceptions.add(parent)
+      }
+      parent = parents.get(parent)
+    }
+    rows = flatten(roots)
+    refresh()
+    return locate()
+  }
+
   return {
+    range,
+    reveal,
     get rows() {
       return rows
     },

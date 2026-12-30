@@ -91,7 +91,8 @@ def verify(binary, root, large):
     if large:
         archive = run(binary, root, db, "zip", 2)
         with zipfile.ZipFile(archive) as z:
-            assert len(z.infolist()) == 100002
+            assert len(z.infolist()) == 100003
+            assert z.getinfo(f"{BOOK}/.qimo-catalog.v1.jsonl").file_size > 0
             assert z.read(f"{BOOK}/images/1.png") == image
             assert b"images/1.png" in z.read(f"{BOOK}/笔记100003.md")
     folder = run(binary, root, db, "folder")

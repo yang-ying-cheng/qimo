@@ -114,7 +114,9 @@ function dimensions(value: ImageValue, info: ImageSize) {
 export function createImageBridge(
   report: (message: string) => void,
   failed: (images: FailedImage[]) => void,
-  folder?: ImageFolder,
+  folder: ImageFolder | undefined,
+  pendingFile: () => Promise<void> | undefined,
+  rememberMedia: (src: string) => void,
 ) {
   let editor: Lake
   let disposed = false
@@ -133,6 +135,7 @@ export function createImageBridge(
       const image = await writeImage(data, folder).catch((error) => {
         throw error instanceof Error ? error : new Error(String(error))
       })
+      rememberMedia(image.url)
       sizes.set(image.url, image.info)
       return image
     })
@@ -390,7 +393,7 @@ export function createImageBridge(
       if (disposed) throw new Error('编辑器已关闭')
       // A new composition can start while uploads are pending. Even the
       // canGetDocument check below may synchronize an active card's edits.
-      const input = pendingInput()
+      const input = pendingInput() || pendingFile()
       if (input) {
         await input
         idle = -1
@@ -408,6 +411,13 @@ export function createImageBridge(
           throw new Error(uploadFailure)
         }
         if (value.status !== 'done') ready = false
+      }
+      for (const card of editor.kernel.model.document.getNodesByName('file')) {
+        if (!card.isConnected) continue
+        const { status, src } = card.attrs.value
+        if (status === 'error' || (status === 'done' && !src))
+          throw new Error('附件未保存，请移除失败的附件后重新添加')
+        if (!src || status === 'uploading') ready = false
       }
       if (ready && editor.canGetDocument?.() !== false) return
       await new Promise((resolve) => setTimeout(resolve, 50))

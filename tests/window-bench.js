@@ -250,4 +250,28 @@ window.runBenchmark = async ({ ipc, report, find, change, wait, assert, delay })
   find('.modal header button').click()
   await delay(5000)
   await report('搜索关闭后静置 5 秒')
+
+  // This additional sample comes after the unchanged before/after workload.
+  if (!find('[aria-label="专注模式"]')) return
+  const mounted = document.querySelectorAll('.doc-layer').length
+  const tree = find('.tree')
+  const start = performance.now()
+  const visited = new Set([unseen.at(-1).title])
+  for (let step = 0; step < 20 && visited.size < 100; step++) {
+    tree.scrollTop = step * 32 * 10
+    await frame()
+    await frame()
+    for (const row of tree.querySelectorAll('.document[title]')) {
+      if (!visited.has(row.title)) {
+        visited.add(row.title)
+        row.dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true }))
+      }
+      if (visited.size === 100) break
+    }
+  }
+  await waitFrame(() => document.querySelectorAll('.tab-strip [role=tab]').length === 100, '100 background tabs')
+  assert(document.querySelectorAll('.doc-layer').length === mounted && mounted <= 3, '后台标签加载了正文')
+  await report('后台打开至 100 个标签 ms ' + Math.round(performance.now() - start))
+  await delay(5000)
+  await report('100 个标签静置 5 秒，挂载文档 ' + mounted)
 }

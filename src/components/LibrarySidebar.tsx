@@ -8,11 +8,17 @@ import {
   FileInput,
   FolderInput,
   House,
+  ListChecks,
+  Copy,
+  SquareArrowOutUpRight,
   ImagePlus,
   PencilLine,
   Plus,
   Trash2,
 } from 'lucide-react'
+import { manageSelection } from '../batch'
+import type { NoteRef, OpenMode } from '../note'
+import { useBatchSelection } from './useBatchSelection'
 import type { FolderNavigation } from '../folderTypes'
 import type { Book, Doc, ExportFormat, Move, Panel, Workspace } from '../types'
 import BookIcon from './BookIcon'
@@ -31,7 +37,7 @@ interface Props {
   activeId: number | null
   navigating: boolean
   visible: boolean
-  onOpen: (doc: Doc) => void
+  onOpen: (doc: Doc, mode?: OpenMode) => void
   onSwitchBook: (id: number) => void
   onCreateBook: () => void
   onMoveBook: (id: number, position: number) => void
@@ -129,6 +135,8 @@ interface RowProps {
   expanded: boolean
   moving: boolean
   selected: boolean
+  checked?: boolean
+  choose: ReturnType<typeof useBatchSelection>['choose']
   side?: Target['side']
   onToggle: (row: DocumentRow) => void
   onOpen: Props['onOpen']
@@ -146,6 +154,8 @@ const TreeRow = memo(function TreeRow({
   expanded,
   moving,
   selected,
+  checked,
+  choose,
   side,
   onToggle,
   onOpen,
@@ -183,8 +193,20 @@ const TreeRow = memo(function TreeRow({
         className="document"
         aria-current={active ? 'page' : undefined}
         title={title}
-        onClick={() => onOpen(doc)}
+        role={checked === undefined ? undefined : 'checkbox'}
+        aria-checked={checked}
+        onAuxClick={(event) => {
+          if (event.button === 1 && checked === undefined) {
+            event.preventDefault()
+            onOpen(doc, 'background')
+          }
+        }}
+        onClick={(event) => {
+          if (checked !== undefined || event.shiftKey) void choose(doc, index, event.shiftKey)
+          else onOpen(doc, event.metaKey || event.detail > 1 ? 'new' : 'current')
+        }}
       >
+        {checked !== undefined && <span className="batch-box" aria-hidden="true">{checked && <Check size={11} />}</span>}
         <span className="label">{title}</span>
       </button>
       <button
@@ -248,6 +270,17 @@ function DocumentTree(props: Props) {
   const tree = props.directory
   const { rows, isOpen, ready, toggle, loadMore } = tree
   const { viewport, start, end, setScrollTop } = useTreeWindow(tree, rowHeight, visible)
+  const range = useCallback((start: number, end: number) => tree.range(start, end), [tree])
+  const batch = useBatchSelection({ baseId: baseId ?? undefined }, range, props.folders.onFail)
+
+  function moveSelection(move: Move) {
+    if (!batch.checked('d:' + move.id) || !baseId) return props.onMoveDoc(move)
+    const parent = move.parentId ?? undefined
+    const title = rows.find((row) => 'doc' in row && row.doc.id === parent)
+    const label = title && 'doc' in title ? title.doc.title : currentBook?.name
+    batch.show('move', { base: baseId, parent }, label)
+  }
+
   const {
     drag,
     start: startDrag,
@@ -255,7 +288,7 @@ function DocumentTree(props: Props) {
     clear,
     end: endDrag,
     drop,
-  } = useDrag(tree.branchEnd, closeMenu, props.onMoveDoc)
+  } = useDrag(tree.branchEnd, closeMenu, moveSelection)
   const inert = navigating ? '' : undefined
 
   useLayoutEffect(() => {
@@ -271,9 +304,24 @@ function DocumentTree(props: Props) {
     // A navigation within this tree should not recenter it.
   }, [tree, ready, closeMenu])
 
+  useLayoutEffect(() => {
+    function reveal(event: Event) {
+      const { id } = (event as CustomEvent<NoteRef>).detail
+      const el = viewport.current
+      if (id === undefined || !el) return
+      const index = tree.reveal(id)
+      if (index < 0) return
+      const top = Math.max(0, index * rowHeight - el.clientHeight / 2)
+      setScrollTop(top)
+      requestAnimationFrame(() => { if (el.isConnected) el.scrollTop = top })
+    }
+    window.addEventListener('qimo-reveal-note', reveal)
+    return () => window.removeEventListener('qimo-reveal-note', reveal)
+  }, [tree, viewport])
+
   const item = menu?.item
   return (
-    <section className="tree-pane" aria-busy={navigating || undefined} onKeyDown={handleKey}>
+    <section className="tree-pane" aria-busy={navigating || undefined} onKeyDown={(event) => menu ? handleKey(event) : batch.key(event)}>
       <div className="tree-heading" inert={inert}>
         {currentBook && (
           <button
@@ -314,8 +362,9 @@ function DocumentTree(props: Props) {
         首页
       </button>
       <div className="directory" inert={inert}>
-        <span>目录</span>
-        <TreeToggle tree={tree} />
+        {!batch.active && <span>目录</span>}
+        {baseId !== null && batch.controls}
+        {!batch.active && <TreeToggle tree={tree} />}
       </div>
       <div
         ref={viewport}
@@ -356,6 +405,8 @@ function DocumentTree(props: Props) {
               expanded={isOpen(id)}
               moving={drag?.source === id}
               selected={item?.id === id}
+              checked={batch.checked('d:' + id)}
+              choose={batch.choose}
               side={drag?.target?.id === id ? drag.target.side : undefined}
               onOpen={onOpen}
               onMenu={toggleMenu}
@@ -382,9 +433,21 @@ function DocumentTree(props: Props) {
         <div ref={popup} className={item ? 'popup' : 'popup books'} onClick={closeMenu}>
           {item ? (
             <>
+              <button onClick={() => onOpen(item, 'new')}>
+                <SquareArrowOutUpRight />在新标签页打开
+              </button>
+              <button onClick={() => {
+                if (batch.checked('d:' + item.id)) batch.show()
+                else void batch.choose(item, rows.findIndex((row) => 'doc' in row && row.doc.id === item.id))
+              }}>
+                <ListChecks />{batch.checked('d:' + item.id) ? '管理选中文档' : '多选'}
+              </button>
               <button onClick={() => onCreateDoc(item.id)}>
                 <Plus />
                 新建子文档
+              </button>
+              <button onClick={() => manageSelection({ notes: [item], all: false, baseId: item.baseId }, 'copy')}>
+                <Copy />复制到…
               </button>
               <button onClick={() => props.onRenameDoc(item)}>
                 <PencilLine />
@@ -458,12 +521,7 @@ function DocumentTree(props: Props) {
                     <FolderInput />
                     导入文件夹
                   </button>
-                  <button
-                    disabled={!!workspace.docs.length}
-                    className="danger"
-                    title={workspace.docs.length ? '仅可删除空知识库' : undefined}
-                    onClick={() => props.onDeleteBook(currentBook)}
-                  >
+                  <button className="danger" onClick={() => props.onDeleteBook(currentBook)}>
                     <Trash2 />
                     删除知识库
                   </button>

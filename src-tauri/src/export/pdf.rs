@@ -2,6 +2,8 @@
 //! The short-lived worker owns WebKit and decoded images.
 use crate::store::DbResult;
 use quick_xml::escape::escape;
+use serde::Deserialize;
+use serde_json::Value;
 use std::{
     ffi::{c_char, c_void, CString},
     fs,
@@ -10,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
     ptr::NonNull,
 };
+use tauri::Url;
 use tempfile::{NamedTempFile, TempDir};
 
 const STYLE: &str = include_str!("pdf/print.css");
@@ -17,7 +20,14 @@ const HEAD: &str = r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file:; style-src 'unsafe-inline'; base-uri 'none'">
 "#;
 
+#[link(name = "CoreImage", kind = "framework")]
 unsafe extern "C" {
+    fn qimo_prepare_print_image(
+        source: *const c_char,
+        destination: *const c_char,
+        crop: *const f64,
+        turns: u32,
+    ) -> i32;
     fn qimo_printer_new() -> *mut c_void;
     fn qimo_print_pdf(
         printer: *mut c_void,
@@ -26,6 +36,52 @@ unsafe extern "C" {
     ) -> i32;
     fn qimo_printer_release(printer: *mut c_void);
     fn qimo_present_print(path: *const c_char, title: *const c_char) -> i32;
+}
+
+// The resolver supplied a file in this note's private staging directory.
+// Never clip the original with CSS: PDF readers could still extract all pixels.
+pub(super) fn image_url(url: String, card: &Value) -> DbResult<String> {
+    const FULL: [f64; 4] = [0., 0., 1., 1.];
+    let crop = match &card["crop"] {
+        Value::Null => FULL,
+        value => <[f64; 4]>::deserialize(value).map_err(|_| "图片裁剪信息无效")?,
+    };
+    let [left, top, right, bottom] = crop;
+    if !crop.iter().all(|n| (0.0..=1.0).contains(n)) || left >= right || top >= bottom {
+        return Err("图片裁剪范围无效".into());
+    }
+    let turns = match &card["rotation"] {
+        Value::Null => 0,
+        value => {
+            let angle = value
+                .as_f64()
+                .filter(|n| n % 90.0 == 0.0)
+                .ok_or("图片旋转角度无效")?;
+            (angle.rem_euclid(360.0) / 90.0) as u32
+        }
+    };
+    if crop == FULL && turns == 0 {
+        return Ok(url);
+    }
+
+    let original = Url::parse(&url)?
+        .to_file_path()
+        .map_err(|_| "无法定位 PDF 原图")?;
+    let [l, t, r, b] = crop.map(f64::to_bits);
+    let rendered = original.with_extension(format!("{turns}-{l:x}-{t:x}-{r:x}-{b:x}.png"));
+    if !rendered.try_exists()? {
+        let src = CString::new(original.as_os_str().as_bytes())?;
+        let dest = CString::new(rendered.as_os_str().as_bytes())?;
+        // SAFETY: all arguments live throughout this synchronous conversion.
+        if unsafe { qimo_prepare_print_image(src.as_ptr(), dest.as_ptr(), crop.as_ptr(), turns) }
+            == 0
+        {
+            return Err("无法按裁剪或旋转设置生成 PDF 图片".into());
+        }
+    }
+    Ok(Url::from_file_path(rendered)
+        .map_err(|_| "无法定位 PDF 图片")?
+        .into())
 }
 
 pub(super) async fn present(

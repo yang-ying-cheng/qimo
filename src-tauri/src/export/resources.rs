@@ -20,6 +20,7 @@ pub(super) struct Cache {
     images: HashMap<i64, &'static str>,
     inline: HashSet<[u8; 32]>,
     attachments: HashMap<String, String>,
+    legacy_names: attachments::LegacyNames,
     names: Names,
     buffer: Vec<u8>,
 }
@@ -80,7 +81,7 @@ impl Resources<'_> {
                 link.push('#');
                 link.push_str(
                     &percent_encoding::utf8_percent_encode(
-                        fragment,
+                        &percent_encoding::percent_decode_str(fragment).decode_utf8_lossy(),
                         percent_encoding::NON_ALPHANUMERIC,
                     )
                     .to_string(),
@@ -89,7 +90,7 @@ impl Resources<'_> {
             return Ok(Some(link));
         }
         if let Some(id) = path.strip_prefix("https://qimo.invalid/attachments/") {
-            return self.attachment(id).map(Some);
+            return self.attachment(id, url).map(Some);
         }
         if let Some(id) = path.strip_prefix("qimo://localhost/").and_then(|s| {
             s.strip_prefix("images/")
@@ -121,14 +122,18 @@ impl Resources<'_> {
         }
     }
 
-    fn attachment(&mut self, id: &str) -> DbResult<String> {
-        if let Some(name) = self.cache.attachments.get(id) {
+    fn attachment(&mut self, id: &str, url: &str) -> DbResult<String> {
+        if let Some(name) = self.cache.attachments.get(url) {
             return Ok(relative(
                 &self.note.path,
                 &self.location("attachments", name),
             ));
         }
         let (row, original) = attachments::find(self.db, id)?;
+        let original = match attachments::reference_name(url) {
+            Some(name) => name,
+            None => self.cache.legacy_names.resolve(self.db, id, original)?,
+        };
         let leaf = original.rsplit(['/', '\\', ':']).next().unwrap_or_default();
         let (base, ext) = match leaf.rsplit_once('.') {
             Some((base, ext)) if !base.is_empty() && !ext.is_empty() && ext.len() <= 32 => {
@@ -148,7 +153,7 @@ impl Resources<'_> {
             .file(&path, stored().large_file(large), |file| {
                 attachments::copy(self.db, row, id, file)
             })?;
-        self.cache.attachments.insert(id.to_owned(), name);
+        self.cache.attachments.insert(url.to_owned(), name);
         self.progress.attachments += 1;
         Ok(relative(&self.note.path, &path))
     }

@@ -281,12 +281,35 @@ window.addEventListener('load', async () => {
       await ipc('trash_document', { id: child })
       assert((await ipc('trash_documents', { offset: 0 })).length === 1, '回收站异常')
       await ipc('restore_document', { id: child })
+      if (!window.runUploadBenchmark) {
+        const chunk = (offset, bytes) => window.__TAURI_INTERNALS__.invoke(
+          'upload_attachment', new Uint8Array(bytes), {
+            headers: {
+              'x-qimo-upload': 'native-test',
+              'x-qimo-size': '4',
+              'x-qimo-offset': String(offset),
+              'x-qimo-name': encodeURIComponent('隔离附件 #1.txt'),
+            },
+          },
+        )
+        assert(await chunk(0, [1, 2]) === null, '附件未完成就返回链接')
+        const url = new URL(await chunk(2, [3, 4]))
+        assert(url.searchParams.get('name') === '隔离附件 #1.txt', '附件文件名不一致')
+        const content = '<p><a href="' + url.href + '">本地附件</a></p>'
+        await ipc('save_document', { id: child, title: '草稿', content, plainText: '本地附件' })
+        // Only the standalone OCR sample from checkImageTools has no reference.
+        assert(await ipc('cleanup_unused_media') === 1, '清理应仅删除未引用的 OCR 测试图片')
+        await report('分块写入、附件名称和草稿保护已验证')
+      }
       await wait(() => find('.desk:not([inert])'), '编辑器不可用')
       assert(await ipc('backup_database'), '未生成备份')
       if (!window.runUploadBenchmark)
         await ipc('set_book_icon', { baseId: docs[0].baseId, png: null })
       await ipc('trash_document', { id: child })
       await ipc('purge_document', { id: child })
+      if (!window.runUploadBenchmark) {
+        assert(await ipc('cleanup_unused_media') === 0, '彻底删除后有未清理的资源')
+      }
       await edit()
       change(find('input.page-title'), '备份后修改')
       // Publish immediately, before the autosave timer can run.

@@ -1,26 +1,40 @@
-use super::{DbResult, Format};
+use super::{
+    catalog::{Kind, OUTLINE},
+    DbResult, Format,
+};
 use std::{
     fs::{self, File},
-    io::{self, BufWriter, Write},
+    io::{self, BufWriter, Seek, Write},
     path::{Path, PathBuf},
 };
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 type Writer = ZipWriter<BufWriter<File>>;
+type Outline = BufWriter<tempfile::SpooledTempFile>;
 
 pub(super) enum Output {
-    Folder(PathBuf),
+    Folder {
+        root: PathBuf,
+        outline: Outline,
+    },
     Zip {
         archive: Box<Writer>,
         prefix: String,
+        outline: Outline,
     },
 }
 
 impl Output {
     pub fn new(path: &Path, name: &str, format: Format) -> DbResult<Self> {
+        // Keep small catalogs in RAM and spool long paths / large books to
+        // an automatically removed scratch file. No extra copy of the bodies.
+        let outline = BufWriter::new(tempfile::spooled_tempfile(1024 * 1024));
         if format != Format::Zip {
             fs::create_dir(path)?;
-            return Ok(Self::Folder(path.into()));
+            return Ok(Self::Folder {
+                root: path.into(),
+                outline,
+            });
         }
 
         let file = File::create_new(path)?;
@@ -30,17 +44,37 @@ impl Output {
         Ok(Self::Zip {
             archive: Box::new(archive),
             prefix,
+            outline,
         })
     }
 
+    pub fn outline(&mut self) -> &mut Outline {
+        match self {
+            Self::Folder { outline, .. } | Self::Zip { outline, .. } => outline,
+        }
+    }
+
+    // Attachments with a Markdown extension would otherwise become notes.
     pub fn file(
         &mut self,
         path: &str,
         options: SimpleFileOptions,
         write: impl FnOnce(&mut dyn Write) -> DbResult<()>,
     ) -> DbResult<()> {
+        if crate::folders::is_markdown(Path::new(path)) && self.outline().stream_position()? > 0 {
+            Kind::Attachment.write(self.outline(), path, None)?;
+        }
+        self.write(path, options, write)
+    }
+
+    fn write(
+        &mut self,
+        path: &str,
+        options: SimpleFileOptions,
+        write: impl FnOnce(&mut dyn Write) -> DbResult<()>,
+    ) -> DbResult<()> {
         match self {
-            Self::Folder(root) => {
+            Self::Folder { root, .. } => {
                 let target = root.join(path);
                 let mut file = match File::create_new(&target) {
                     Ok(file) => file,
@@ -52,7 +86,9 @@ impl Output {
                 };
                 write(&mut file)
             }
-            Self::Zip { archive, prefix } => {
+            Self::Zip {
+                archive, prefix, ..
+            } => {
                 archive.start_file(format!("{prefix}{path}"), options)?;
                 write(archive)
             }
@@ -68,7 +104,7 @@ impl Output {
                 .compression_method(CompressionMethod::Deflated)
                 .compression_level(Some(1))
         };
-        self.file(path, options, |file| {
+        self.write(path, options, |file| {
             if let Some(heading) = heading {
                 file.write_all(heading.as_bytes())?;
             }
@@ -77,7 +113,23 @@ impl Output {
         })
     }
 
-    pub fn finish(self) -> DbResult<()> {
+    pub fn finish(mut self) -> DbResult<()> {
+        let writer = self.outline();
+        if writer.stream_position()? > 0 {
+            writer.flush()?;
+            let mut outline = std::mem::replace(writer.get_mut(), tempfile::spooled_tempfile(0));
+            outline.rewind()?;
+            self.write(
+                OUTLINE,
+                SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Deflated)
+                    .compression_level(Some(1)),
+                |file| {
+                    io::copy(&mut outline, file)?;
+                    Ok(())
+                },
+            )?;
+        }
         if let Self::Zip { archive, .. } = self {
             let mut file = archive.finish()?;
             file.flush()?;
@@ -94,7 +146,7 @@ pub(super) fn stored() -> SimpleFileOptions {
 // Publish on the destination volume only after the final file has closed.
 // RENAME_EXCL also protects an empty folder or symlink created while exporting.
 #[cfg(target_os = "macos")]
-pub(super) fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;

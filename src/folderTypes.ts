@@ -1,3 +1,5 @@
+import type { OpenMode } from './note'
+
 export interface LocalFolder {
   id: string
   name: string
@@ -12,7 +14,7 @@ export interface FolderNavigation {
   onSelect: (folder: LocalFolder) => void
   onRemove: (folder: LocalFolder) => void
   onImport: (folder?: LocalFolder) => void
-  onOpenFile: (path: string) => void
+  onOpenFile: (path: string, mode?: OpenMode) => void
   onFail: (reason: unknown) => void
   subscribe: (handler: (paths: string[]) => void) => () => void
 }

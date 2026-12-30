@@ -5,9 +5,13 @@ use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_AL
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use quick_xml::escape::escape;
 use serde_json::json;
-use std::path::{Component, Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Component, Path, PathBuf},
+};
 
 const MARKER: &str = "https://qimo.invalid/markdown/";
+const NEW_WIKI: &str = "https://qimo.invalid/new-wiki/";
 const FILE: &str = "qimo-file://localhost/";
 const PATH: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'/')
@@ -34,6 +38,7 @@ enum Source<'a> {
 }
 
 pub(super) struct Resources<'a> {
+    id: &'a str,
     root: &'a str,
     path: &'a str,
     prefix: String,
@@ -43,6 +48,7 @@ pub(super) struct Resources<'a> {
 impl<'a> Resources<'a> {
     pub(super) fn new(id: &'a str, root: &'a str, path: &'a str) -> Self {
         Self {
+            id,
             root,
             path,
             prefix: format!("{FILE}{id}/"),
@@ -181,6 +187,21 @@ impl<'a> Resources<'a> {
                 return Ok(Some(src.to_owned()));
             }
         }
+        if src.starts_with("https://qimo.invalid/") || src.starts_with("qimo://") {
+            if let Some(dest) = crate::references::markdown_destination(self.id, self.path, src) {
+                return Ok(Some(
+                    if src
+                        .split('#')
+                        .next()
+                        .is_some_and(|s| s.ends_with("?wiki=1"))
+                    {
+                        format!("{NEW_WIKI}{dest}")
+                    } else {
+                        dest
+                    },
+                ));
+            }
+        }
         if src.starts_with("qimo-file:")
             || src.starts_with("qimo:")
             || src.starts_with("https://qimo.invalid/")
@@ -193,18 +214,26 @@ impl<'a> Resources<'a> {
     pub(super) fn render(&self, lake: &str) -> Result<String, String> {
         let markdown =
             render(lake, false, |src, _| self.resolve(src)).map_err(|e| e.to_string())?;
-        if !markdown.contains(MARKER) {
+        if !markdown.contains(MARKER) && !markdown.contains(NEW_WIKI) {
             return Ok(markdown);
         }
 
         // Read actual Markdown ranges rather than finding the preceding '[':
         // alt text can contain escaped brackets, and a link can wrap an image.
-        let mut edits = Vec::new();
+        let mut edits: Vec<(_, Cow<'_, str>)> = Vec::new();
         for (event, span) in Parser::new_ext(&markdown, Options::ENABLE_TABLES).into_offset_iter() {
             let Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) = event
             else {
                 continue;
             };
+            if let Some(url) = dest_url.strip_prefix(NEW_WIKI) {
+                let raw = &markdown[span.clone()];
+                let label = raw
+                    .get(1..raw.len().saturating_sub(dest_url.len() + 3))
+                    .ok_or("无法识别文档链接")?;
+                edits.push((span, format!("[[{url}|{label}]]").into()));
+                continue;
+            }
             let Some(index) = dest_url.strip_prefix(MARKER) else {
                 continue;
             };
@@ -214,7 +243,7 @@ impl<'a> Resources<'a> {
                 .and_then(|i| self.sources.get(i))
                 .ok_or("本地引用已失效")?;
             match token {
-                Source::Image { raw, .. } => edits.push((span, *raw)),
+                Source::Image { raw, .. } => edits.push((span, (*raw).into())),
                 Source::Link { raw, src } => {
                     let label = markdown[span.clone()]
                         .strip_suffix(')')
@@ -223,20 +252,28 @@ impl<'a> Resources<'a> {
                         .filter(|s| s.starts_with('[') && s.ends_with(']'))
                         .ok_or("无法识别本地链接")?;
                     let end = span.start + label.len();
-                    if let Some(close) = label_end(raw) {
+                    if let Some(wiki) = raw.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) {
+                        let (url, old) = wiki.split_once('|').unwrap_or((wiki, wiki));
+                        let text = &label[1..label.len() - 1];
+                        if text == old {
+                            edits.push((span, (*raw).into()));
+                        } else {
+                            edits.push((span, format!("[[{url}|{text}]]").into()));
+                        }
+                    } else if let Some(close) = label_end(raw) {
                         let suffix = &raw[close..];
                         if matches!(suffix, "" | "[]") && label != &raw[..close] {
                             // A shortcut reference needs its old key after the label changes.
-                            edits.push((end..span.end, &raw[..close]));
+                            edits.push((end..span.end, (&raw[..close]).into()));
                         } else {
-                            edits.push((end..span.end, suffix));
+                            edits.push((end..span.end, suffix.into()));
                         }
                     } else if raw.starts_with('<')
                         && &label[1..label.len() - 1] == raw.trim_matches(['<', '>'])
                     {
-                        edits.push((span, *raw));
+                        edits.push((span, (*raw).into()));
                     } else {
-                        edits.push((end + 1..span.end - 1, src.as_str()));
+                        edits.push((end + 1..span.end - 1, src.as_str().into()));
                     }
                 }
             }
@@ -249,11 +286,11 @@ impl<'a> Resources<'a> {
                 return Err("图片或链接嵌套无效".into());
             }
             output.push_str(&markdown[pos..range.start]);
-            output.push_str(value);
+            output.push_str(&value);
             pos = range.end;
         }
         output.push_str(&markdown[pos..]);
-        if output.contains(MARKER) {
+        if output.contains(MARKER) || output.contains(NEW_WIKI) {
             return Err("无法还原图片或链接，请切换到源码模式".into());
         }
         Ok(output)
@@ -280,6 +317,19 @@ fn label_end(raw: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wiki_and_standard_document_links_round_trip() {
+        let mut resources = Resources::new("folder", "/root", "a/source.md");
+        let wiki = resources.link("qimo://wiki/b#节", "[[b#节|别名]]");
+        let edited = format!(
+            r#"<p>前面 <a href="{wiki}">别名</a> <a href="https://qimo.invalid/files/folder/other.md">标准</a> <a href="https://qimo.invalid/documents/42?wiki=1#test">知识库</a></p>"#
+        );
+        assert_eq!(
+            resources.render(&edited).unwrap(),
+            "前面 [[b#节|别名]] [标准](../other.md) [[qimo://documents/42#test|知识库]]\n"
+        );
+    }
 
     #[test]
     fn local_images_keep_each_original_syntax_and_link_labels_remain_editable() {

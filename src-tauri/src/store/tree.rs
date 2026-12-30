@@ -130,7 +130,7 @@ fn check_parent(conn: &Connection, base: i64, parent: Option<i64>) -> DbResult<(
     Ok(())
 }
 
-pub(super) fn create(conn: &Connection, base: i64, parent: Option<i64>) -> DbResult<i64> {
+pub(crate) fn create(conn: &Connection, base: i64, parent: Option<i64>) -> DbResult<i64> {
     check_parent(conn, base, parent)?;
     conn.execute(
         "INSERT INTO document(base_id,parent_id,sort_order)
@@ -217,6 +217,19 @@ fn move_to(
         return Err("无效的目标位置".into());
     }
     let tx = conn.transaction()?;
+    move_in(&tx, id, target_base, parent, before, after)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn move_in(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    target_base: Option<i64>,
+    parent: Option<i64>,
+    before: Option<i64>,
+    after: Option<i64>,
+) -> DbResult<()> {
     let source: i64 = tx.query_row(
         "SELECT base_id FROM document WHERE id=? AND deleted_at IS NULL",
         [id],
@@ -230,7 +243,7 @@ fn move_to(
     {
         return Err("目标知识库不存在".into());
     }
-    check_parent(&tx, base, parent)?;
+    check_parent(tx, base, parent)?;
     let cycle = tx
         .prepare_cached(&format!("{PARENTS} SELECT 1 FROM parents WHERE id=?2"))?
         .exists(params![parent, id])?;
@@ -238,7 +251,7 @@ fn move_to(
         return Err("不能移入自身或子文档".into());
     }
 
-    let order = match insertion_order(&tx, id, base, parent, before, after)? {
+    let order = match insertion_order(tx, id, base, parent, before, after)? {
         Some(order) => order,
         None => {
             tx.execute(
@@ -248,7 +261,7 @@ fn move_to(
                  ) UPDATE document SET sort_order=n.new_order FROM numbered n WHERE document.id=n.id",
                 params![base, parent, GAP],
             )?;
-            insertion_order(&tx, id, base, parent, before, after)?.ok_or("无法计算目标位置")?
+            insertion_order(tx, id, base, parent, before, after)?.ok_or("无法计算目标位置")?
         }
     };
     if source != base {
@@ -270,7 +283,6 @@ fn move_to(
         "UPDATE document SET parent_id=?,sort_order=? WHERE id=?",
         params![parent, order, id],
     )?;
-    tx.commit()?;
     Ok(())
 }
 
@@ -296,7 +308,7 @@ pub(super) fn size(conn: &Connection, id: i64) -> DbResult<i64> {
     Ok(count)
 }
 
-pub(super) fn trash(conn: &Connection, id: i64) -> DbResult<()> {
+pub(crate) fn trash(conn: &Connection, id: i64) -> DbResult<()> {
     require_change(conn.execute(
         &format!(
             "{BRANCH} UPDATE document SET trash_root_id=?1,

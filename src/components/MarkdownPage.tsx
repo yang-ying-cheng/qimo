@@ -1,11 +1,14 @@
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { FolderOpen, TriangleAlert } from 'lucide-react'
+import { revealPath } from '../batch'
 import type { LocalFolder, FolderNavigation } from '../folderTypes'
 import type { MarkdownEditor, MarkdownFile, Resolution } from '../folderSession'
 import LakePage from './LakePage'
 import type { ImageView } from '../lakeImages'
-import { isWebAddress } from '../pageLinks'
+import { currentNote, type OpenMode } from '../note'
+import { followReference, headingOf, isReference, localUrl, modeFor } from '../references'
+import { headingSlug, isWebAddress } from '../pageLinks'
 import './MarkdownPage.css'
 
 interface Props {
@@ -16,7 +19,7 @@ interface Props {
   onInput: (text?: string) => void
   onComposition: (active: boolean) => void
   onResolve: (choice: Resolution) => void
-  onOpen: (path: string) => void
+  onOpen: (path: string, anchor?: string) => void
   onPreview: (image: ImageView) => void
   subscribe: FolderNavigation['subscribe']
   onFail: (reason: unknown) => void
@@ -75,11 +78,40 @@ function prepareImages(article: HTMLElement, folder: LocalFolder, path: string) 
   return images
 }
 
-function openLink(props: Pick<Props, 'folder' | 'onOpen' | 'onFail'> & { file: MarkdownFile }, link: string) {
-  if (isWebAddress(link)) return void invoke('open_url', { url: link }).catch(props.onFail)
-  const path = relative(props.folder, props.file.path, link)
-  if (path && /\.md$/i.test(path)) return props.onOpen(path)
-  props.onFail('仅支持打开当前文件夹内的 Markdown 文档或网页链接')
+function openLink(
+  props: Pick<Props, 'folder' | 'onOpen' | 'onFail'> & { file: MarkdownFile },
+  link: string,
+  jump: (anchor: string) => void,
+  mode: OpenMode = 'current',
+) {
+  function openFile() {
+    const path = relative(props.folder, props.file.path, link)
+    if (!path) return props.onFail('无法定位当前文件夹中的链接')
+    // Show an attachment in Finder without executing a file supplied by a note.
+    if (!/\.md$/i.test(path)) return void revealPath(props.folder.id, path).catch(props.onFail)
+    const anchor = headingOf(link)
+    if (path === props.file.path && anchor) return jump(anchor)
+    props.onOpen(path, anchor)
+  }
+
+  const source = currentNote.get()
+  if (source && isReference(link)) {
+    return void followReference(source, link, mode).catch((reason) => {
+      if (localUrl.test(link)) return props.onFail(reason)
+      openFile()
+    })
+  }
+  if (localUrl.test(link)) return props.onFail('当前文档不可用')
+  if (isWebAddress(link) || /^mailto:/i.test(link))
+    return void invoke('open_url', { url: link }).catch(props.onFail)
+  openFile()
+}
+
+function jumpToHeading(headings: HTMLElement[], anchor: string, onFail: Props['onFail']) {
+  const hash = headingSlug(anchor)
+  const heading = headings.find((item) => headingSlug(item.textContent || '') === hash)
+  if (heading) heading.scrollIntoView()
+  else onFail('未找到对应的标题')
 }
 
 function Reader({
@@ -99,7 +131,12 @@ function Reader({
         body.innerHTML = html
         const images = prepareImages(body, folder, file.path)
         for (const link of body.querySelectorAll('a[data-href]')) link.setAttribute('href', '#')
-        setHeadings([...body.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')])
+        const items = [...body.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')]
+        setHeadings(items)
+        if (file.anchor) {
+          jumpToHeading(items, file.anchor, onFail)
+          file.anchor = undefined
+        }
         if (images.size) {
           unsubscribe = subscribe((paths) => {
             for (const name of paths.length ? paths : images.keys()) {
@@ -121,16 +158,7 @@ function Reader({
     const link = target.closest('a')?.dataset.href
     if (link !== undefined) {
       event.preventDefault()
-      if (link.startsWith('#')) {
-        const hash = link.slice(1).toLowerCase()
-        const heading = headings.find((el) => {
-          const slug = (el.textContent || '').trim().toLowerCase().replace(/\s+/g, '-')
-          return slug === hash || encodeURIComponent(slug).toLowerCase() === hash
-        })
-        if (heading) return heading.scrollIntoView()
-        return onFail('未找到对应的标题')
-      }
-      return openLink({ folder, file, onOpen, onFail }, link)
+      return openLink({ folder, file, onOpen, onFail }, link, (anchor) => jumpToHeading(headings, anchor, onFail), modeFor(event))
     }
     if (target instanceof HTMLImageElement && target.naturalWidth) onPreview({ src: target.src })
   }
@@ -214,11 +242,11 @@ function RichEditor({ editor, file, folder, outline, onFail, onPreview, onInput,
       reading={false}
       outline={outline}
       content={projection.content}
-      onMarkdownLink={(url) => {
+      markdownLinks={projection.links}
+      onMarkdownLink={(url, mode) => {
         const link = projection.links[url]
         if (!link) return onFail('图片或链接不可用')
-        if (link.startsWith('#')) return page.current?.jumpToAnchor(link.slice(1))
-        openLink({ folder, file, onOpen, onFail }, link)
+        openLink({ folder, file, onOpen, onFail }, link, (anchor) => page.current?.jumpToAnchor(anchor), mode)
       }}
       onReady={(value) => { baseline.current = value }}
       onTitle={() => {}}

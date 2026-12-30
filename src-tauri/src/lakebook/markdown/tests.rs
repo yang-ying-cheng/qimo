@@ -19,7 +19,7 @@ fn memory() -> DbResult<Connection> {
     Ok(db)
 }
 
-fn import(db: &mut Connection, root: &Path) -> DbResult<Imported> {
+pub(crate) fn import(db: &mut Connection, root: &Path) -> DbResult<Imported> {
     let temp = tempfile::tempdir()?;
     let cache = ImageCache::open(&temp.path().join("preview.db"));
     Plan::prepare_folder(root, &|_| {})?.run(db, &cache, &|_| {}, || Ok(()))
@@ -71,7 +71,7 @@ fn markdown_preserves_hierarchy_assets_forward_links_and_snapshot() -> DbResult<
     let id: i64 = db.query_row("SELECT d.id FROM document d JOIN document p ON d.parent_id=p.id WHERE d.title='第二篇' AND p.title='章节'", [], |row|row.get(0))?;
     assert!(read(&db, "说明")?
         .0
-        .contains(&format!("https://qimo.invalid/documents/{id}")));
+        .contains(&format!("https://qimo.invalid/documents/{id}#part")));
     let (lake, text) = read(&db, "第二篇")?;
     assert!(lake.contains("<h1>标题</h1>"));
     assert!(lake.contains("<strong>粗体</strong>"));
@@ -99,6 +99,50 @@ fn markdown_preserves_hierarchy_assets_forward_links_and_snapshot() -> DbResult<
         .exists([id])?);
     assert_eq!(fs::read_to_string(sub.join("第二篇.MD"))?, "外部内容");
     assert_eq!(import(&mut db, &root)?.name, "文档集（2）");
+    Ok(())
+}
+
+#[test]
+fn markdown_links_follow_volume_spelling_and_preserve_anchors_and_email() -> DbResult<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir(root.join("Notes"))?;
+    fs::write(root.join("Notes/README.md"), "## 章节")?;
+    let alias = "notes/readme.md";
+    let insensitive = root.join(alias).is_file();
+    let target = if insensitive {
+        alias
+    } else {
+        "Notes/README.md"
+    };
+    fs::write(
+        root.join("start.md"),
+        format!("## hello\n\n[说明]({target}#%E7%AB%A0%E8%8A%82) [页内](#hello) [联系](mailto:qa@example.invalid) <other@example.invalid> [缺失](gone.md#abc) [附件](gone.pdf)"),
+    )?;
+    let mut db = memory()?;
+    let result = import(&mut db, &root)?;
+    assert_eq!(result.warnings.len(), 2, "{:?}", result.warnings);
+    let id = |title: &str| {
+        db.query_row("SELECT id FROM document WHERE title=?", [title], |row| {
+            row.get::<_, i64>(0)
+        })
+    };
+    let (lake, text) = read(&db, "start")?;
+    assert!(
+        lake.contains(&format!(
+            "https://qimo.invalid/documents/{}#%E7%AB%A0%E8%8A%82",
+            id("README")?
+        )),
+        "{lake}"
+    );
+    assert!(lake.contains(&format!(
+        "https://qimo.invalid/documents/{}#hello",
+        id("start")?
+    )));
+    assert!(lake.contains("href=\"mailto:qa@example.invalid\""));
+    assert!(lake.contains("href=\"mailto:other@example.invalid\""));
+    assert!(text.contains("缺失〔文档未导入 gone.md#abc〕"));
+    assert!(text.contains("附件〔附件未导入 gone.pdf〕"));
     Ok(())
 }
 

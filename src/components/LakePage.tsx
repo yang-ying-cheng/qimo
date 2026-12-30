@@ -4,7 +4,8 @@ import ImageTools, { type ImageToolsHandle } from './ImageTools'
 import type { BlockHost } from './useBlockHandle'
 import { MAX_CACHED_CHARS, mountLake, readHeadings, type Heading } from '../lake'
 import { folderImage, localImage, type FailedImage, type ImageFolder, type ImageValue, type ImageView } from '../lakeImages'
-import { visitPage } from '../pageLinks'
+import type { OpenMode } from '../note'
+import { headingSlug, visitPage } from '../pageLinks'
 
 export interface PageEvents {
   onTitle(title: string): void
@@ -16,7 +17,8 @@ export interface PageEvents {
 interface Props extends PageEvents {
   folder?: ImageFolder
   onReady?: (baseline: string) => void
-  onMarkdownLink?: (url: string) => void
+  onMarkdownLink?: (url: string, mode: OpenMode) => void
+  markdownLinks?: Record<string, string>
   pageId: number
   front: boolean
   title: string
@@ -109,6 +111,7 @@ export default class LakePage extends React.PureComponent<Props, State> {
         (failures) => this.setState({ failures }),
         this.props.folder,
         this.props.onMarkdownLink,
+        this.props.markdownLinks,
       )
       const { instance } = this.mounted
       this.props.onReady?.(this.mounted.serialize().content)
@@ -239,11 +242,8 @@ export default class LakePage extends React.PureComponent<Props, State> {
   jumpToAnchor(anchor: string) {
     if (!this.mounted) return
     const headings = readHeadings(this.mounted.instance)
-    const hash = anchor.toLowerCase()
-    const index = headings.findIndex(({ title }) => {
-      const slug = title.trim().toLowerCase().replace(/\s+/g, '-')
-      return slug === hash || encodeURIComponent(slug).toLowerCase() === hash
-    })
+    const hash = headingSlug(anchor)
+    const index = headings.findIndex(({ title, id }) => id === anchor || headingSlug(title) === hash)
     if (index < 0) return this.fail('未找到对应的标题')
     this.jumpTo(headings[index], index)
   }
@@ -263,7 +263,7 @@ export default class LakePage extends React.PureComponent<Props, State> {
       this.jumpFrame = 0
       const node = this.headingElement(heading.id)
       if (node) node.scrollIntoView({ block: 'start' })
-      else if (mounted.tiled && performance.now() < deadline)
+      else if ((mounted.tiled || mounted.virtual) && performance.now() < deadline)
         this.jumpFrame = requestAnimationFrame(reveal)
     }
     reveal()
@@ -366,6 +366,10 @@ export default class LakePage extends React.PureComponent<Props, State> {
   pendingInput(drain?: boolean) {
     if (drain) this.imageTools.current?.finishEdit()
     return this.mounted?.pendingInput?.(drain)
+  }
+
+  undoMedia() {
+    return this.mounted?.undoMedia
   }
 
   snapshot() {

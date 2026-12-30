@@ -1,4 +1,9 @@
 import { useEffect, useState } from 'react'
+import { createLinkedFile, type BatchResult } from './batch'
+import { currentNote, requestedNote, noteKey, remapRecent, saveRecent, recentFiles, type Note, type NoteLocation, type NoteRef, type OpenMode } from './note'
+import { capturePosition, restorePosition } from './readingPosition'
+import { indexChanged, indexDocument } from './search'
+import { createTabs, type CloseGroup, type Tab, type ViewMode } from './tabs'
 import { externalStore } from './externalStore'
 import { runExport, type ExportTask } from './exportTask'
 import { Channel, invoke } from '@tauri-apps/api/core'
@@ -21,7 +26,6 @@ import { clearBookIcons } from './components/BookIcon'
 import { createDocumentSession } from './documentSession'
 import { createFolderSession, type Resolution } from './folderSession'
 import type { LocalFolder } from './folderTypes'
-import { requestedDocumentId } from './pageLinks'
 import { createUpdates } from './updates'
 
 interface Question {
@@ -51,6 +55,7 @@ interface WorkspaceState {
   }
   exporting?: ExportTask
   importingFolder?: boolean
+  blank: boolean
   home: boolean
   moving?: Doc
   homeView: HomeView
@@ -67,14 +72,19 @@ export function useWorkspace(notify: (message: unknown) => void) {
   useEffect(() => {
     void actions.start()
     const stopChecks = actions.updates.start()
-    const stop = requestedDocumentId.subscribe(() => {
-      const id = requestedDocumentId.get()
-      if (id === null) return
-      requestedDocumentId.set(null)
-      actions.openLinkedDocument(id)
+    const stopNotes = requestedNote.subscribe(() => {
+      const request = requestedNote.get()
+      if (!request) return
+      requestedNote.set(undefined)
+      void actions.goTo(request.target, request.mode, request.locate)
     })
+    const reload = (event: Event) => actions.reloadNote((event as CustomEvent<NoteRef>).detail)
+    window.addEventListener('qimo-reload-note', reload)
+    window.addEventListener('pagehide', actions.persistTabs)
     return () => {
-      stop()
+      window.removeEventListener('pagehide', actions.persistTabs)
+      window.removeEventListener('qimo-reload-note', reload)
+      stopNotes()
       stopChecks?.()
       actions.dispose()
     }
@@ -91,6 +101,7 @@ function createWorkspace(notify: (message: unknown) => void) {
   const ui: WorkspaceState = {
     workspace: { books: [], baseId: null, activeId: null, docs: [], ancestors: [] },
     panelVersion: 0,
+    blank: false,
     home: false,
     homeView: { scrollTop: 0 },
     loaded: false,
@@ -99,6 +110,222 @@ function createWorkspace(notify: (message: unknown) => void) {
     busy: true,
     navigating: false,
     progress: '',
+  }
+
+  const tabs = createTabs()
+  let disposition: OpenMode = 'current'
+  let location: NoteLocation | undefined
+  let cleanupPosition: (() => void) | undefined
+
+  function shown(): Note | undefined {
+    if (ui.blank || ui.home) return
+    if (folders.current) {
+      const path = folders.file?.path
+      if (path) return fileNote(folders.current, path)
+      return
+    }
+    if (page.active) return docNote(page.active)
+  }
+
+  function docNote(doc: Doc): Note {
+    return { id: doc.id, title: doc === page.active ? page.title : doc.title,
+      baseId: doc.baseId, subtitle: currentBook()?.name }
+  }
+  function fileNote(folder: LocalFolder, path: string): Note {
+    return { folderId: folder.id, path, title: path.split('/').pop()!, subtitle: folder.name + '/' + path }
+  }
+  function mode(): ViewMode {
+    const file = folders.file
+    return file ? (!file.editing ? 'read' : file.source ? 'source' : 'edit') : page.reading ? 'read' : 'edit'
+  }
+
+  function remember() {
+    const note = currentNote.get()
+    if (!note) return
+    const key = noteKey(note)
+    // The active tab displays the live title. Keep the last value when it
+    // moves to the background without serializing all tabs on each keystroke.
+    if (page.active && note.id === page.active.id && note.title !== page.title)
+      tabs.update(key, { note: { ...note, title: page.title } })
+    const position = capturePosition()
+    if (position) tabs.remember(key, position)
+  }
+
+  function syncTab() {
+    const note = shown()
+    const previous = currentNote.get()
+    const key = note && noteKey(note)
+    const switched = key !== (previous && noteKey(previous))
+    const current = tabs.find()
+    const destination = key ? tabs.find(key)?.destination : undefined
+    const locate = location ?? destination
+    location = undefined
+    if (note) {
+      if (current?.key !== key || current?.mode !== mode() || current?.note?.title !== note.title ||
+          disposition === 'new' || destination || current?.note?.subtitle !== note.subtitle)
+        tabs.open(note, disposition, mode())
+      if (switched || note.title !== previous?.title || note.subtitle !== previous?.subtitle)
+        currentNote.set(note)
+      if (switched && note.folderId !== undefined)
+        saveRecent([{ ...note, lastOpenedAt: Date.now() }, ...recentFiles.get().filter((item) => noteKey(item) !== key)])
+    } else {
+      if (!ui.blank) tabs.deactivate()
+      currentNote.set(undefined)
+    }
+    disposition = 'current'
+    if (switched || locate) {
+      cleanupPosition?.()
+      const position = tabs.find()?.position
+      if (locate?.heading && note?.id) {
+        cleanupPosition = undefined
+        return locate.heading
+      }
+      cleanupPosition = note && (locate || position) ? restorePosition(position, locate) : undefined
+    }
+  }
+
+  async function resume(view?: ViewMode) {
+    if (!view) return
+    if (folders.file) {
+      folders.file.editing = view !== 'read'
+      folders.file.source = view === 'source'
+    } else if (view === 'edit') await session.edit()
+    else if (page.published) await session.preview()
+  }
+
+  async function navigate(target: NoteRef, view?: ViewMode, reload = false, heading?: string) {
+    if (target.id !== undefined) {
+      await load(null, target.id, false, undefined, reload)
+    } else {
+      const folder = folders.roots.find((item) => item.id === target.folderId)
+      if (!folder) throw new Error('文件夹已移除，请重新打开')
+      await local.open(target.path, folder, reload, heading)
+      await select(undefined)
+      ui.home = false
+      ui.blank = false
+    }
+    await resume(view)
+    ui.panel = undefined
+  }
+
+  async function goTo(target: NoteRef, open: OpenMode = 'current', locate?: NoteLocation) {
+    if (open === 'background') {
+      const title = 'title' in target ? String(target.title) : target.path?.split('/').pop() || '文档'
+      const subtitle = 'subtitle' in target && typeof target.subtitle === 'string' ? target.subtitle : undefined
+      const baseId = 'baseId' in target && typeof target.baseId === 'number' ? target.baseId : undefined
+      const view = locate?.draft === undefined ? undefined : locate.draft ? 'edit' : 'read'
+      tabs.open(target.id !== undefined ? { id: target.id, baseId, title, subtitle } :
+        { folderId: target.folderId, path: target.path, title, subtitle }, open, view, locate)
+      return
+    }
+    if (pending) await pending
+    return run(async () => {
+      const key = noteKey(target)
+      const preferred = locate?.draft ? 'edit' : locate?.draft === false ? 'read' : tabs.find(key)?.mode
+      if (currentNote.get() && key === noteKey(currentNote.get()!)) {
+        await resume(preferred)
+        ui.panel = undefined
+      } else await navigate(target, preferred, false, locate?.heading)
+      location = locate
+      disposition = open
+    })
+  }
+
+  async function clearPage() {
+    await select(undefined)
+    local.clear()
+    ui.blank = true
+    ui.home = false
+  }
+  async function display(tab?: Tab) {
+    if (!tab?.note) await clearPage()
+    else await navigate(tab.note, tab.mode, false, tab.destination?.heading)
+  }
+  function activate(tab: Tab) {
+    if (tab.key === tabs.state.get().active) return
+    return run(async () => {
+      await display(tab)
+      tabs.add(tab)
+    })
+  }
+  function closeTabs(key: string, group: CloseGroup = 'one') {
+    const close = tabs.closing(key, group)
+    if (!close.switching) return close.commit()
+    return run(async () => {
+      if (close.next) await display(close.next)
+      else await clearPage()
+      close.commit()
+    })
+  }
+  function tabCommand(command: string) {
+    const { items, active } = tabs.state.get()
+    if (command === 'new-tab') return run(async () => {
+      await clearPage()
+      tabs.blank()
+    })
+    if (command === 'close-tab') return active && closeTabs(active)
+    if (command === 'restore-tab') {
+      const tab = tabs.closed[0]
+      if (!tab) return notify('没有可重新打开的标签页')
+      return run(async () => {
+        await display(tab)
+        tabs.closed.shift()
+        tabs.add(tab)
+      })
+    }
+    if (!items.length) return
+    const start = items.findIndex((item) => item.key === active)
+    activate(items[(start + (command === 'next-tab' ? 1 : -1) + items.length) % items.length])
+  }
+
+  async function createLinked(title: string, source: NoteRef): Promise<NoteRef> {
+    if (source.id === undefined) return createLinkedFile(source, title)
+    const baseId = page.active?.baseId
+    if (!baseId || page.active?.id !== source.id) throw new Error('请在原文档中新建链接')
+    const id = await invoke<number>('create_document', { baseId, parentId: null, title })
+    indexDocument(id)
+    if (page.active?.id === source.id) {
+      ui.workspace = await invoke<Workspace>('load_workspace', { baseId, focusId: source.id })
+      ui.homeView.overview = undefined
+      publish()
+    }
+    return { id }
+  }
+
+  function reloadNote(target: NoteRef) {
+    const active = currentNote.get()
+    if (active && noteKey(active) === noteKey(target))
+      return run(() => navigate(target, target.id !== undefined ? 'edit' : mode(), true))
+  }
+
+  async function afterBatch(result: BatchResult) {
+    const { changes } = result
+    const before = currentNote.get()
+    const active = before && changes.find((c) => c.from && noteKey(c.from) === noteKey(before))
+    tabs.remap(changes)
+    remapRecent(changes)
+    window.dispatchEvent(new CustomEvent('qimo-batch-changed', { detail: result }))
+    if (pending) await pending
+    return run(async () => {
+      if (result.action === 'newFile' && changes[0]?.to) {
+        await navigate(changes[0].to, 'edit')
+        disposition = 'new'
+      } else if (active?.to) {
+        const draft = result.action === 'replace' && active.to.id !== undefined
+        await navigate(active.to, draft ? 'edit' : mode(), true)
+      }
+      else if (active) {
+        if (folders.current) local.clear()
+        else await load(ui.workspace.baseId, null, true)
+      } else if (!folders.current && !ui.blank) {
+        await load(ui.workspace.baseId, page.active?.id, ui.home)
+      }
+    })
+  }
+
+  function persistTabs() {
+    remember()
+    tabs.persist()
   }
 
   function currentBook() {
@@ -136,6 +363,7 @@ function createWorkspace(notify: (message: unknown) => void) {
   // Navigation, structural edits and transfers share a single save barrier.
   function run(action: () => void | Promise<void>, message: string | null = '', resolvingDraft = false) {
     if (pending || closed) return
+    remember()
     const previous = editor.current
     const previousId = page.active?.id
     // On a clean navigation, queue the IPC read before React paints the busy
@@ -157,10 +385,14 @@ function createWorkspace(notify: (message: unknown) => void) {
         ui.busy = false
         ui.progress = ''
         ui.navigating = false
+        const heading = syncTab()
         // Commit the new layer before asking Lake to move the selection.
         window.ReactDOM.flushSync(publish)
         if (ui.importStatus || ui.exportRequest || ui.home) return
-        if (focusTitle) {
+        // Focusing the first paragraph would undo a jump in a virtualized editor.
+        if (heading) {
+          editor.current?.jumpToAnchor(heading)
+        } else if (focusTitle) {
           focusTitle = false
           editor.current?.focusTitle()
         } else if (
@@ -202,6 +434,7 @@ function createWorkspace(notify: (message: unknown) => void) {
           )
         })
       }
+      persistTabs()
       await destroy()
       closed = true
     }, '正在保存并退出…')
@@ -212,6 +445,7 @@ function createWorkspace(notify: (message: unknown) => void) {
     focusId: number | null = null,
     home = false,
     startup?: Promise<LocalFolder | undefined>,
+    reload = false,
   ) {
     const data = await invoke<Workspace>('load_workspace', { baseId, focusId })
     const folder = (await startup) ?? (!data.books.length ? folders.roots[0] : undefined)
@@ -225,8 +459,9 @@ function createWorkspace(notify: (message: unknown) => void) {
       data.initialChildren?.find((item) => item.id === data.activeId) ??
       data.ancestors.at(-1)
     // A visit to the library overview must not read a note body or mark it as visited.
-    await select(home || folder ? undefined : doc, undefined, ui.home || !!ui.panel)
+    await select(home || folder ? undefined : doc, undefined, ui.home || !!ui.panel, reload)
     if (folders.current || folder) await local.select(folder)
+    ui.blank = false
     ui.home = home
     ui.homeView = { scrollTop: 0 }
     ui.workspace = data
@@ -237,6 +472,7 @@ function createWorkspace(notify: (message: unknown) => void) {
     if (folders.current || id !== ui.workspace.baseId) return run(() => load(id, null, true))
     if (!ui.home) {
       return run(() => {
+        ui.blank = false
         ui.home = true
       })
     }
@@ -256,12 +492,26 @@ function createWorkspace(notify: (message: unknown) => void) {
   }
 
   function start() {
-    return run(() => {
+    return run(async () => {
       const startup = local.init(openFromFinder).catch((error) => {
         notify(error)
         return undefined
       })
-      return load(null, null, false, startup)
+      const saved = tabs.find()
+      if (!saved) return load(null, null, false, startup)
+      const folder = await startup
+      if (folder && folder.id !== saved.note?.folderId) return load(null, null, false, startup)
+      try {
+        if (saved.note?.id !== undefined) await navigate(saved.note, saved.mode)
+        else {
+          await load(null, null, true, startup)
+          await display(saved)
+        }
+      } catch (error) {
+        notify(error)
+        tabs.remap([], (note) => noteKey(note) === saved.key)
+        await load(null, null, false, startup)
+      }
     }, '正在打开工作区…')
   }
 
@@ -273,6 +523,7 @@ function createWorkspace(notify: (message: unknown) => void) {
       await select(undefined)
       await local.select(folder)
     }
+    ui.blank = false
     ui.home = false
     ui.panel = undefined
   }
@@ -301,6 +552,8 @@ function createWorkspace(notify: (message: unknown) => void) {
       danger: true,
       async action() {
         await invoke('remove_folder', { id: folder.id })
+        tabs.remap([], (note) => note.folderId === folder.id)
+        saveRecent(recentFiles.get().filter((note) => note.folderId !== folder.id))
         folders.roots = folders.roots.filter((item) => item.id !== folder.id)
         if (folders.current?.id !== folder.id) return
         await local.select(folders.roots[0])
@@ -338,12 +591,23 @@ function createWorkspace(notify: (message: unknown) => void) {
 
   // Preserve the latest click while a prior read is in flight. An abandoned
   // result must not create an editor or enter the recently opened list.
-  async function openDocument(doc: Doc) {
+  async function openDocument(doc: Doc, open: OpenMode = 'current') {
+    if (open === 'background') return tabs.open(docNote(doc), open)
+    if (open === 'new' && !ui.home && doc.id === page.active?.id) {
+      tabs.open(docNote(doc), open, mode())
+      return
+    }
     if (ui.navigating) {
+      disposition = open
       requested = doc
       return
     }
-    if (pending || (!ui.home && doc.id === page.active?.id)) return
+    if (pending) return
+    if (!ui.home && doc.id === page.active?.id) {
+      if (!page.reading) editor.current?.focusBody()
+      return
+    }
+    disposition = open
     ui.navigating = true
     requested = doc
     await run(async () => {
@@ -352,7 +616,12 @@ function createWorkspace(notify: (message: unknown) => void) {
         requested = undefined
         try {
           await select(next, () => !!requested, ui.home)
-          if (!requested) ui.home = false
+          if (!requested) {
+            ui.home = false
+            ui.blank = false
+            if (disposition !== 'current' || tabs.find('d:' + next.id)?.key !== tabs.state.get().active)
+              await resume(tabs.find('d:' + next.id)?.mode)
+          }
         } catch (error) {
           if (!requested) throw error
         }
@@ -414,22 +683,33 @@ function createWorkspace(notify: (message: unknown) => void) {
     })
   }
 
+  function undoMedia() {
+    const keep = editor.current?.undoMedia()
+    return keep?.length ? { keep } : {}
+  }
+
   function deleteBook(target: Book) {
-    if (target.hasDocuments) return
     ui.question = {
       label: '删除知识库',
-      text: '确认删除知识库「' + target.name + '」？若回收站中仍有该库的文档，将无法删除。',
+      text: `确认删除知识库「${target.name}」？该库的全部文档、草稿、回收站内容、图片和附件将被永久删除，无法恢复。其他知识库仍在使用的图片和附件会保留。`,
       danger: true,
+      progress: '正在删除知识库…',
       async action() {
-        await invoke('delete_book', { id: target.id })
-        if (target.id === ui.workspace.baseId) {
-          await load()
+        await invoke('delete_book', { id: target.id, ...undoMedia() })
+        tabs.remap([], (note) => note.baseId === target.id)
+        indexChanged()
+        const books = ui.workspace.books.filter((book) => book.id !== target.id)
+        if (target.id !== ui.workspace.baseId) {
+          ui.workspace = { ...ui.workspace, books }
           return
         }
-        ui.workspace = {
-          ...ui.workspace,
-          books: ui.workspace.books.filter((book) => book.id !== target.id),
-        }
+        // Drop the deleted editor even if loading the next book fails. A local
+        // folder can be in the foreground while the previous book is selected.
+        session.reset()
+        ui.workspace = { books, baseId: null, activeId: null, docs: [], ancestors: [] }
+        ui.home = false
+        ui.homeView = { scrollTop: 0 }
+        if (!folders.current) await load()
       },
     }
     publish()
@@ -445,6 +725,8 @@ function createWorkspace(notify: (message: unknown) => void) {
       name: currentTitle(doc),
       async action(title) {
         await invoke('rename_document', { id: doc.id, title })
+        tabs.remap([{ from: { id: doc.id }, to: { id: doc.id }, title }])
+        indexDocument(doc.id)
         doc.title = title
         doc.updatedAt = Date.now()
         ui.homeView = { scrollTop: ui.homeView.scrollTop }
@@ -509,7 +791,10 @@ function createWorkspace(notify: (message: unknown) => void) {
         text: `「${title}」${children}${warning}`,
         danger: true,
         async action() {
-          await invoke(permanent ? 'purge_document' : 'trash_document', { id })
+          if (permanent) await invoke('purge_document', { id, ...undoMedia() })
+          else await invoke('trash_document', { id })
+          tabs.remap([], (note) => note.id === id)
+          indexChanged()
           if (permanent) ui.panelVersion++
           else await load(ui.workspace.baseId, page.active?.id, ui.home)
         },
@@ -520,9 +805,24 @@ function createWorkspace(notify: (message: unknown) => void) {
   function restore(doc: Doc) {
     run(async () => {
       const atRoot = await invoke<boolean>('restore_document', { id: doc.id })
+      indexChanged()
       await showResult(doc)
       notify(atRoot ? '原父文档不可用，已恢复到知识库根目录' : '已恢复到原位置')
     })
+  }
+
+  function cleanupMedia() {
+    ui.question = {
+      label: '清理未引用资源',
+      text: '永久删除所有知识库中已无文档引用的图片和附件？正文、草稿、回收站和当前编辑器撤销记录使用的资源会保留。此操作无法撤销。',
+      danger: true,
+      progress: '正在核对图片和附件引用…',
+      async action() {
+        const count = await invoke<number>('cleanup_unused_media', undoMedia())
+        notify(count ? `已清理 ${count} 个未引用资源` : '没有需要清理的资源')
+      },
+    }
+    publish()
   }
 
   function backup() {
@@ -563,7 +863,10 @@ function createWorkspace(notify: (message: unknown) => void) {
         // A queued progress event must never replace the final report.
         onProgress.onmessage = () => {}
       }
-      if (result) await openImported(result)
+      if (result) {
+        indexChanged()
+        await openImported(result)
+      }
       else ui.importStatus = undefined
     }, folder ? '正在转换文件夹…' : folder === null ? '请选择要导入的文件夹' : '请选择语雀 Lakebook 文件')
   }
@@ -625,6 +928,8 @@ function createWorkspace(notify: (message: unknown) => void) {
         ui.loaded = false
         // Restored primary keys may coincide with those of the old database.
         clearBookIcons()
+        tabs.remap([], (note) => note.id !== undefined)
+        indexChanged()
         session.reset()
         window.ReactDOM.flushSync(publish)
         await load()
@@ -643,6 +948,19 @@ function createWorkspace(notify: (message: unknown) => void) {
 
   return {
     useView: view.useValue,
+    tabs,
+    tabCommand,
+    closeTabs,
+    activate,
+    persistTabs,
+    createLinked,
+    afterBatch,
+    goTo,
+    reloadNote,
+    findText() {
+      cleanupPosition?.()
+      cleanupPosition = restorePosition(undefined, { query: '' })
+    },
     updates,
     setProgress,
     closePanel() {
@@ -658,13 +976,19 @@ function createWorkspace(notify: (message: unknown) => void) {
     changed: session.changed,
     editTitle: session.editTitle,
     dispose() {
+      cleanupPosition?.()
       session.dispose()
       local.dispose()
     },
     pickFolder,
     selectFolder: (folder: LocalFolder) => run(() => showFolder(folder)),
     removeFolder,
-    openFile: (path: string) => run(() => local.open(path)),
+    openFile(path: string, open: OpenMode = 'current') {
+      if (folders.current) return goTo(fileNote(folders.current, path), open)
+    },
+    openMarkdownLink(path: string, anchor?: string) {
+      if (folders.current) return goTo(fileNote(folders.current, path), 'current', anchor ? { heading: anchor } : undefined)
+    },
     subscribeFolder: local.subscribe,
     editMarkdown: local.input,
     composeMarkdown: local.composition,
@@ -677,7 +1001,6 @@ function createWorkspace(notify: (message: unknown) => void) {
     openDocument,
     openHome,
     setBookIcon,
-    openLinkedDocument: (id: number) => run(() => load(null, id)),
     start,
     close,
     openPanel,
@@ -712,6 +1035,7 @@ function createWorkspace(notify: (message: unknown) => void) {
     removeDoc,
     restore,
     backup,
+    cleanupMedia,
     importLakebook: () => importBook(),
     importFolder: (folder?: LocalFolder) => importBook(folder ?? null),
     exportBook,

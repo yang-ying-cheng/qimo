@@ -1,11 +1,12 @@
 //! Folder mode keeps only user-picked root paths in a separate JSON file.
 //! Webview requests use a root ID and relative names, never an absolute path.
-mod directory;
-mod markdown;
+pub(crate) mod attachments;
+pub(crate) mod directory;
+pub(crate) mod markdown;
 pub(crate) mod pictures;
 #[cfg(test)]
 mod tests;
-mod watch;
+pub(crate) mod watch;
 
 pub(crate) use directory::entries;
 use directory::DirectoryCache;
@@ -31,9 +32,9 @@ type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Serialize)]
 pub struct Folder {
-    id: String,
-    name: String,
-    path: PathBuf,
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
 }
 
 impl Folder {
@@ -116,7 +117,7 @@ pub struct Folders {
     catalog: Mutex<Result<Catalog>>,
     directory: Mutex<DirectoryCache>,
     watcher: Mutex<Option<watch::Active>>,
-    writer: Mutex<()>,
+    pub(crate) writer: Mutex<()>,
     images: Semaphore,
 }
 
@@ -136,7 +137,7 @@ impl Folders {
         action(catalog.as_mut().map_err(|err| err.clone())?)
     }
 
-    fn root(&self, id: &str) -> Result<PathBuf> {
+    pub(crate) fn root(&self, id: &str) -> Result<PathBuf> {
         self.catalog(|c| {
             c.items
                 .iter()
@@ -146,7 +147,7 @@ impl Folders {
         })
     }
 
-    fn resolve(&self, id: &str, relative: &str) -> Result<PathBuf> {
+    pub(crate) fn resolve(&self, id: &str, relative: &str) -> Result<PathBuf> {
         let path = Path::new(relative);
         if path.components().any(|c| {
             !matches!(c, Component::Normal(name)

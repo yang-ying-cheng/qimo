@@ -76,11 +76,20 @@ export default class DocumentStage extends React.PureComponent<Props, Cache> {
   focusBody() {
     this.current().focusBody()
   }
+  jumpToAnchor(anchor: string) {
+    this.current().jumpToAnchor(anchor)
+  }
   focusTitle() {
     this.current().focusTitle()
   }
   pendingInput(drain?: boolean) {
     return this.current().pendingInput(drain)
+  }
+  undoMedia() {
+    return this.state.pages.flatMap(({ id, editor }) => {
+      const assets = editor.current?.undoMedia()
+      return assets?.size ? [{ id, assets: [...assets] }] : []
+    })
   }
   snapshot() {
     return this.current().snapshot()

@@ -268,3 +268,45 @@ fn insert_mixed_body(conn: &Connection) -> DbResult<()> {
     println!("average text: {} bytes", total / 100_000);
     Ok(())
 }
+
+#[test]
+#[ignore = "100k synthetic media references and repeated hard deletes"]
+fn hundred_thousand_media_references() -> DbResult<()> {
+    let mut db = Connection::open("")?;
+    initialize(&mut db)?;
+    db.execute_batch(
+        "BEGIN;
+         INSERT INTO knowledge_base(name) VALUES ('测试');
+         WITH RECURSIVE docs(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM docs WHERE id<100000)
+         INSERT INTO document(id,base_id,title) SELECT id,1,'测试'||id FROM docs;
+         INSERT INTO image(sha256,mime_type,data) VALUES(zeroblob(32),'image/png',X'01');
+         INSERT INTO document_body(document_id,content_lake,plain_text)
+             SELECT id, CASE WHEN id=1 THEN '纯文字' ELSE '<img src=\"qimo://localhost/images/1\">' END,'正文'
+             FROM document;
+         COMMIT;"
+    )?;
+    let mut times = Vec::new();
+    for id in 1..=32 {
+        tree::trash(&db, id)?;
+        let start = Instant::now();
+        let removed = deletion::remove(&mut db, Target::Trash(id), &[])?;
+        let elapsed = start.elapsed();
+        assert!(removed.images.is_empty());
+        match id {
+            1 => {
+                assert!(!db.table_exists(Some("temp"), "media_refs")?);
+                println!("text only {elapsed:?}");
+            }
+            2 => println!("cold with 99,999 shared references {elapsed:?}"),
+            _ => times.push(elapsed),
+        }
+    }
+    times.sort();
+    println!("warm P50 {:?}, P95 {:?}", times[14], times[28]);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM media_refs", [], |r| r
+            .get::<_, i64>(0))?,
+        99_968
+    );
+    Ok(())
+}

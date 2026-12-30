@@ -8,6 +8,7 @@ use pulldown_cmark::{html, CodeBlockKind, Event, LinkType, Tag, TagEnd};
 use serde_json::json;
 use std::{
     borrow::Cow,
+    collections::HashSet,
     path::{Component, PathBuf},
 };
 use tauri::Url;
@@ -17,6 +18,11 @@ enum Target<'a> {
     Attachment(String, String),
     Document(String),
     Link(String),
+}
+
+enum Reference<'a> {
+    Image,
+    Link { attachments: &'a HashSet<String> },
 }
 
 fn relative(root: &Path, note: &str, path: &Path) -> Option<String> {
@@ -40,13 +46,19 @@ fn relative(root: &Path, note: &str, path: &Path) -> Option<String> {
     path.into_os_string().into_string().ok()
 }
 
-fn target<'a>(root: &Path, note: &str, src: &'a str, image: bool) -> Option<Target<'a>> {
+fn target<'a>(
+    root: &Path,
+    note: &str,
+    src: &'a str,
+    reference: Reference<'_>,
+) -> Option<Target<'a>> {
+    let image = matches!(reference, Reference::Image);
     let src = src.trim();
     if image && src.starts_with("data:image/") {
         return Some(Target::Image(src.into()));
     }
     if !image && src.starts_with('#') {
-        return Some(Target::Link(src.to_owned()));
+        return Some(Target::Document(note.to_owned()));
     }
     let url = if src.starts_with("//") {
         Some(Url::parse(&format!("https:{src}")).ok()?)
@@ -67,6 +79,9 @@ fn target<'a>(root: &Path, note: &str, src: &'a str, image: bool) -> Option<Targ
                     Target::Link(url.into())
                 })
             }
+            "mailto" if !image && crate::links::is_mail(&url) => {
+                return Some(Target::Link(url.into()))
+            }
             "file" => url.to_file_path().ok()?,
             _ => return None,
         }
@@ -76,14 +91,28 @@ fn target<'a>(root: &Path, note: &str, src: &'a str, image: bool) -> Option<Targ
     };
     let path = relative(root, note, &path)?;
     let file = Path::new(&path);
-    if image {
-        Some(Target::Image(Cow::Owned(path)))
-    } else if folders::is_markdown(file) {
-        Some(Target::Document(path))
-    } else {
-        let name = file.file_name()?.to_str()?.to_owned();
-        Some(Target::Attachment(path, name))
+    match reference {
+        Reference::Image => Some(Target::Image(Cow::Owned(path))),
+        Reference::Link { attachments }
+            if folders::is_markdown(file) && !attachments.contains(&path) =>
+        {
+            Some(Target::Document(path))
+        }
+        Reference::Link { .. } => {
+            let name = file.file_name()?.to_str()?.to_owned();
+            Some(Target::Attachment(path, name))
+        }
     }
+}
+
+// Only ask the selected volume about a spelling mismatch. An unconditional
+// lowercase index would silently join distinct notes on a case-sensitive disk.
+fn resolve_alias(root: &Path, key: &str, documents: &HashSet<&str>) -> Option<String> {
+    let path = root.join(key);
+    let _file = folders::open_file(&path).ok()?;
+    let actual = path.canonicalize().ok()?;
+    let slug = actual.strip_prefix(root).ok()?.to_str()?;
+    documents.contains(slug).then(|| slug.to_owned())
 }
 
 // Only the shared Markdown parser can emit raw HTML. Its allowed tags are
@@ -94,12 +123,24 @@ pub(super) fn scan(
     note: &str,
     text: &str,
     media: &mut Media,
+    (documents, aliases): (&HashSet<&str>, &mut HashMap<String, String>),
+    attachments: &HashSet<String>,
 ) -> DbResult<()> {
-    let mut collect = |src: &str, image| -> DbResult<()> {
-        match target(root, note, src, image) {
+    let mut collect = |src: &str, reference: Reference<'_>| -> DbResult<()> {
+        let image = matches!(reference, Reference::Image);
+        match target(root, note, src, reference) {
             Some(Target::Image(src)) => media.collect_file(root, index, note, &src, None)?,
             Some(Target::Attachment(path, name)) => {
                 media.collect_file(root, index, note, &path, Some(&name))?
+            }
+            Some(Target::Document(key))
+                if !documents.contains(key.as_str()) && !aliases.contains_key(&key) =>
+            {
+                if let Some(actual) = resolve_alias(root, &key, documents) {
+                    aliases.insert(key, actual);
+                } else {
+                    media.warn(note, format!("未找到链接指向的文档「{src}」"));
+                }
             }
             None if image => media.warn(note, "已跳过文件夹外或地址无效的图片"),
             _ => {}
@@ -108,15 +149,17 @@ pub(super) fn scan(
     };
     for event in events(text) {
         match event {
-            Event::Start(Tag::Image { dest_url, .. }) => collect(&dest_url, true)?,
+            Event::Start(Tag::Image { dest_url, .. }) => collect(&dest_url, Reference::Image)?,
             Event::Start(Tag::Link {
                 dest_url,
                 link_type,
                 ..
-            }) if link_type != LinkType::Email => collect(&dest_url, false)?,
+            }) if link_type != LinkType::Email => {
+                collect(&dest_url, Reference::Link { attachments })?
+            }
             Event::InlineHtml(raw) => {
                 if let Some((url, _)) = html_image(&raw) {
-                    collect(&url, true)?;
+                    collect(&url, Reference::Image)?;
                 }
             }
             _ => {}
@@ -126,7 +169,7 @@ pub(super) fn scan(
 }
 
 fn image_card<'a>(root: &Path, note: &str, media: &Media, src: &str, alt: &str) -> Event<'a> {
-    if let Some(Target::Image(key)) = target(root, note, src, true) {
+    if let Some(Target::Image(key)) = target(root, note, src, Reference::Image) {
         if let Some(local) = media.local(&key, None).ok().filter(|s| !s.is_empty()) {
             let value = encode(&json!({"src":local, "status":"done", "title":alt}));
             return Event::InlineHtml(
@@ -164,11 +207,14 @@ pub(super) fn body(
     text: &str,
     media: &Media,
     targets: &HashMap<&str, i64>,
+    aliases: &HashMap<String, String>,
+    attachments: &HashSet<String>,
 ) -> (String, String) {
     let mut parser = events(text);
     let mut lake = String::with_capacity(text.len());
     let mut plain = String::new();
     let mut linked = false;
+    let mut missing = None;
     let rendered = std::iter::from_fn(|| {
         let event = parser.next()?;
         Some(match event {
@@ -185,21 +231,42 @@ pub(super) fn body(
                     Event::HardBreak
                 }
             }
+            event @ Event::Start(Tag::Link {
+                link_type: LinkType::Email,
+                ..
+            }) => {
+                linked = true;
+                event
+            }
             Event::Start(Tag::Link {
                 link_type,
                 dest_url,
                 title,
                 id,
             }) => {
-                let href = match target(root, note, &dest_url, false) {
+                let href = match target(root, note, &dest_url, Reference::Link { attachments }) {
                     Some(Target::Link(href)) => Some(href),
-                    Some(Target::Document(key)) => targets
-                        .get(key.as_str())
-                        .map(|id| format!("https://qimo.invalid/documents/{id}")),
-                    Some(Target::Attachment(path, name)) => media
-                        .local(&path, Some(&name))
-                        .ok()
-                        .filter(|s| !s.is_empty()),
+                    Some(Target::Document(key)) => {
+                        let path = aliases.get(&key).unwrap_or(&key);
+                        let suffix = dest_url.find(['?', '#']).map_or("", |i| &dest_url[i..]);
+                        let href = targets
+                            .get(path.as_str())
+                            .map(|id| format!("https://qimo.invalid/documents/{id}{suffix}"));
+                        if href.is_none() {
+                            missing = Some(format!("〔文档未导入 {dest_url}〕"));
+                        }
+                        href
+                    }
+                    Some(Target::Attachment(path, name)) => {
+                        let href = media
+                            .local(&path, Some(&name))
+                            .ok()
+                            .filter(|s| !s.is_empty());
+                        if href.is_none() {
+                            missing = Some(format!("〔附件未导入 {dest_url}〕"));
+                        }
+                        href
+                    }
                     _ => None,
                 };
                 linked = href.is_some();
@@ -214,7 +281,11 @@ pub(super) fn body(
                     Event::Text("".into())
                 }
             }
-            Event::End(TagEnd::Link) if !linked => Event::Text("".into()),
+            Event::End(TagEnd::Link) if !linked => {
+                let message = missing.take().unwrap_or_default();
+                plain.push_str(&message);
+                Event::Text(message.into())
+            }
             Event::Start(Tag::CodeBlock(kind)) => {
                 let mode = match &kind {
                     CodeBlockKind::Fenced(info) => {

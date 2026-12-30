@@ -1,9 +1,14 @@
 import { invoke } from '@tauri-apps/api/core'
 import { externalStore } from './externalStore'
+import { currentNote, openNote, type OpenMode } from './note'
+import { followReference, headingOf, localUrl } from './references'
 
 export const pageUrl = externalStore('')
-export const requestedDocumentId = externalStore<number | null>(null)
 let opening: Promise<void> | undefined
+
+export function headingSlug(value: string) {
+  return value.trim().toLowerCase().replace(/\s+/g, '-')
+}
 
 export function isWebAddress(address: string) {
   if (!/^https?:\/\//i.test(address)) return false
@@ -16,17 +21,20 @@ export function isWebAddress(address: string) {
 }
 
 // The editor stays mounted while a private macOS web view covers the workspace.
-export async function visitPage(url: string, external = true) {
+export async function visitPage(url: string, external = true, mode: OpenMode = 'current') {
+  const source = currentNote.get()
+  if (source && localUrl.test(url)) return followReference(source, url, mode)
+  if (/^mailto:/i.test(url)) return invoke<void>('open_url', { url })
   if (!isWebAddress(url)) throw new Error('请输入有效的 http 或 https 网址')
   const local = new URL(url)
   if (local.hostname === 'qimo.invalid') {
     const [, type, id] = local.pathname.split('/')
     if (type === 'documents' && /^[1-9]\d*$/.test(id)) {
-      requestedDocumentId.set(Number(id))
+      openNote({ id: Number(id) }, mode, { heading: headingOf(url) })
       return
     }
     if (type === 'attachments' && /^[0-9a-f]{64}$/.test(id)) {
-      await invoke('export_attachment', { id })
+      await invoke('export_attachment', { id, name: local.searchParams.get('name') })
       return
     }
     throw new Error('本地引用无效')

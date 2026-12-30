@@ -15,7 +15,19 @@
 .library .folder-tree .row {
   gap: 6px;
 }
-.library .folder-tree .row:not([aria-expanded]) svg {
+.library .folder-tree .folder-open {
+  flex: 1;
+  height: 100%;
+  min-width: 0;
+  gap: 6px;
+}
+.library .folder-tree .folder-open:hover:enabled {
+  background: transparent;
+}
+.library .folder-tree .popup {
+  width: min(190px, calc(100% - 22px));
+}
+.library .folder-tree .folder-open:not([aria-expanded]) > :first-child {
   margin-left: 20px;
 }
 .library .folder-tree .load:disabled {

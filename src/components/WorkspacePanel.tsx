@@ -9,14 +9,19 @@ import {
   History,
   Monitor,
   Moon,
-  Search,
   Sun,
   X,
 } from 'lucide-react'
+import { noteKey, recentFiles, type Note, type RecentFile } from '../note'
+import type { LocalFolder } from '../folderTypes'
+import type { SearchMatch } from '../search'
+import SearchCenter, { SearchSettings } from './SearchCenter'
+import { ReferenceSettings } from './References'
+import ReadingSettings, { WindowSettings } from './ReadingSettings'
 import { hint } from '../shortcuts'
 import { UpdateSettings } from './UpdateSettings'
 import type { Updates } from '../updates'
-import type { ResultDoc, Panel, Theme } from '../types'
+import type { Book, ResultDoc, Panel, Theme } from '../types'
 import './WorkspacePanel.css'
 
 const ShortcutSettings = lazy(() => import('./ShortcutSettings'))
@@ -29,11 +34,17 @@ interface Props {
   onClose: () => void
   onSwitchSettings: (name: 'settings' | 'shortcuts') => void
   onFail: (error: unknown) => void
-  onOpen: (doc: ResultDoc) => void
+  books: Book[]
+  folders: LocalFolder[]
+  baseId: number | null
+  folderId?: string
+  current?: Note
+  onOpen: (note: Note, newTab: boolean, match?: SearchMatch) => void
   onRestore: (doc: ResultDoc) => void
   onPurge: (doc: ResultDoc) => void
   onSetTheme: (theme: Theme) => void
   onBackup: () => void
+  onCleanup: () => void
   onRecover: () => void
 }
 
@@ -52,6 +63,7 @@ const themes = [
 
 export default function WorkspacePanel(props: Props) {
   const { panel, inert, onClose, onSwitchSettings } = props
+  const [section, setSection] = useState('通用')
   const closeButton = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
     if (panel !== 'search') closeButton.current?.focus()
@@ -66,7 +78,7 @@ export default function WorkspacePanel(props: Props) {
       }}
     >
       <section
-        className={panel === 'shortcuts' ? 'modal wide' : 'modal'}
+        className={panel === 'shortcuts' ? 'modal wide' : panel === 'search' ? 'modal search-modal' : 'modal'}
         role="dialog"
         aria-modal="true"
         aria-label={titles[panel]}
@@ -87,6 +99,14 @@ export default function WorkspacePanel(props: Props) {
 
         {panel === 'settings' ? (
           <div className="settings">
+            <nav className="setting-sections" aria-label="设置分类">
+              {['通用', '正文与排版', '标签与专注', '搜索', '知识网络'].map((label) =>
+                <button key={label} aria-pressed={section === label} onClick={() => setSection(label)}>{label}</button>)}
+            </nav>
+            {section === '正文与排版' ? <ReadingSettings /> :
+              section === '标签与专注' ? <WindowSettings /> :
+              section === '搜索' ? <SearchSettings /> :
+              section === '知识网络' ? <ReferenceSettings /> : <>
             <h3>外观</h3>
             <div className="themes">
               {themes.map(({ value, icon: Icon, title }) => (
@@ -108,19 +128,23 @@ export default function WorkspacePanel(props: Props) {
               </button>
             </div>
             <h3>本地数据</h3>
-            <p>一份备份包含全部知识库、文档、图片和回收站内容。恢复时会替换当前数据。</p>
+            <p>一份备份包含全部知识库、文档、图片、附件和回收站内容。恢复时会替换当前数据。</p>
             <div className="actions">
               <button onClick={() => props.onBackup()}>
                 <Download size={15} />
                 备份数据
               </button>
+              <button onClick={props.onCleanup}>清理未引用资源</button>
               <button onClick={() => props.onRecover()}>
                 <History size={15} />
                 从备份恢复
               </button>
             </div>
             <UpdateSettings updates={props.updates} />
+            </> }
           </div>
+        ) : panel === 'search' ? (
+          <SearchCenter {...props} />
         ) : panel === 'shortcuts' ? (
           <Suspense fallback={null}>
             <ShortcutSettings onFail={props.onFail} />
@@ -139,18 +163,7 @@ export default function WorkspacePanel(props: Props) {
 }
 
 type DocumentProps = Pick<Props, 'onOpen' | 'onRestore' | 'onPurge'> & {
-  panel: 'search' | 'trash' | 'recent'
-}
-
-interface Request {
-  term: string
-  page: number
-  composing: boolean
-}
-interface Result {
-  request: Request
-  docs: ResultDoc[]
-  error?: string
+  panel: 'trash' | 'recent'
 }
 
 const pageSize = 30
@@ -167,163 +180,72 @@ function recentTime(timestamp: number) {
   return time.format(timestamp)
 }
 
-// Each panel is keyed by the workspace. Keep only its latest request while an IPC read is running.
+type Row = ResultDoc | RecentFile
+
+// Remember only the two offsets for each visited page. Local recents never
+// enter the library, and paging back does not require rereading the full history.
 function Documents({ panel, onOpen, onRestore, onPurge }: DocumentProps) {
-  const input = useRef<HTMLInputElement>(null)
+  const files = recentFiles.useValue()
+  const [pages, setPages] = useState([{ offset: 0, file: 0 }])
+  const cursor = pages[pages.length - 1]
+  const [result, setResult] = useState<{ rows: Row[]; error?: string }>()
   const list = useRef<HTMLDivElement>(null)
-  const inFlight = useRef<Promise<void>>()
-  const [request, setRequest] = useState<Request>({ term: '', page: 0, composing: false })
-  const { term, page, composing } = request
-  const [result, setResult] = useState<Result>()
-  const [selected, setSelected] = useState(-1)
-  const response = result?.request === request ? result : undefined
-  const docs = response?.docs ?? []
-
-  function commitInput() {
-    if (!input.current) return
-    const term = input.current.value.trim()
-    setRequest((prev) =>
-      !prev.composing && prev.term === term ? prev : { term, page: 0, composing: false },
-    )
-  }
-
   useLayoutEffect(() => {
-    const field = input.current
-    if (!field) return
-    field.focus()
-    // WebKit can commit composition on blur without a final input event.
-    field.addEventListener('change', commitInput)
-    return () => field.removeEventListener('change', commitInput)
-  }, [])
-
-  useLayoutEffect(() => {
-    setSelected(-1)
-    if (panel === 'search' && (!term || composing)) return
-
     let active = true
-    function load() {
-      if (!active) return
-      const args = { offset: page * pageSize, ...(panel === 'search' ? { query: term } : {}) }
-      inFlight.current = invoke<ResultDoc[]>(panel + '_documents', args)
-        .then((docs) => {
-          if (!active) return
-          setResult({ request, docs })
-          if (list.current) list.current.scrollTop = 0
-        })
-        .catch((error) => {
-          if (active) setResult({ request, docs: [], error: String(error) })
-        })
-        .finally(() => {
-          inFlight.current = undefined
-        })
-    }
-    if (inFlight.current) void inFlight.current.then(load)
-    else load()
-    return () => {
-      active = false
-    }
-  }, [panel, request])
-
-  function placeholder() {
-    if (composing) return '输入中…'
-    if (panel === 'search' && !term) return '输入关键词，搜索全部知识库'
-    if (!response) return panel === 'search' ? '正在搜索…' : '加载中…'
-    if (response.error) return response.error
-    if (page) return '已到最后一页'
-    if (panel === 'search') return '未找到相关文档'
-    return panel === 'recent' ? '暂无最近访问的文档' : '回收站为空'
-  }
-
-  function navigate(event: React.KeyboardEvent<HTMLInputElement>) {
-    if (composing || event.nativeEvent.isComposing || event.keyCode === 229 || !docs.length) return
-    if (event.key === 'Enter') onOpen(docs[Math.max(0, selected)])
-    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      const next = selected + (event.key === 'ArrowDown' ? 1 : -1)
-      const index = Math.max(0, Math.min(docs.length - 1, next))
-      setSelected(index)
-      list.current?.children[index]?.scrollIntoView({ block: 'nearest' })
-    } else return
-    event.preventDefault()
-  }
-
-  // Render pasted text literally, including markup and regular expression characters.
-  const lowerTerm = term.toLowerCase()
-  function highlight(value: string) {
-    const start = lowerTerm ? value.toLowerCase().indexOf(lowerTerm) : -1
-    if (start < 0) return value
-    const end = start + term.length
-    return (
-      <>
-        {value.slice(0, start)}
-        <mark>{value.slice(start, end)}</mark>
-        {value.slice(end)}
-      </>
-    )
-  }
-
+    setResult(undefined)
+    void invoke<ResultDoc[]>(panel + '_documents', { offset: cursor.offset })
+      .then((docs) => {
+        if (!active) return
+        const local = panel === 'recent' ? files.slice(cursor.file, cursor.file + pageSize) : []
+        const rows = local.length ? [...docs, ...local]
+          .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0))
+          .slice(0, pageSize) : docs
+        setResult({ rows })
+        if (list.current) list.current.scrollTop = 0
+      })
+      .catch((error) => {
+        if (active) setResult({ rows: [], error: String(error) })
+      })
+    return () => { active = false }
+  }, [panel, cursor, files])
+  const rows = result?.rows ?? []
   const Entry = panel === 'trash' ? 'div' : 'button'
   return (
     <>
-      {panel === 'search' && (
-        <label className="search">
-          <Search size={17} />
-          <input
-            ref={input}
-            aria-label="搜索全部知识库"
-            placeholder="搜索文档标题和正文"
-            onCompositionStart={() => setRequest((prev) => ({ ...prev, composing: true }))}
-            onCompositionEnd={commitInput}
-            onInput={(event) => {
-              if (!composing && !(event.nativeEvent as InputEvent).isComposing) commitInput()
-            }}
-            onKeyDown={navigate}
-          />
-        </label>
-      )}
       <div className="list" ref={list}>
-        {!docs.length && (
-          <p className="placeholder" role="status">
-            {placeholder()}
-          </p>
-        )}
-        {docs.map((doc, index) => (
-          <div key={doc.id} className={index === selected ? 'row highlighted' : 'row'}>
-            <Entry className="entry" onClick={panel === 'trash' ? undefined : () => onOpen(doc)}>
-              {fileIcon}
-              <span className="details">
-                <span>{highlight(doc.title || '未命名文档')}</span>
-                <small>{doc.path}</small>
-                {panel === 'search' && doc.snippet && (
-                  <small className="snippet">{highlight(doc.snippet)}</small>
-                )}
-              </span>
-              {panel === 'recent' && doc.lastOpenedAt !== null && (
-                <small>{recentTime(doc.lastOpenedAt)}</small>
-              )}
-            </Entry>
-            {panel === 'trash' && (
-              <>
-                <button onClick={() => onRestore(doc)}>恢复</button>
-                <button className="danger" onClick={() => onPurge(doc)}>
-                  彻底删除
-                </button>
-              </>
-            )}
-          </div>
-        ))}
+        {!rows.length && <p className="placeholder" role="status">
+          {!result ? '加载中…' : result.error || (pages.length > 1 ? '已到最后一页' :
+            panel === 'recent' ? '暂无最近访问的文档' : '回收站为空')}
+        </p>}
+        {rows.map((row) => {
+          const local = 'folderId' in row
+          const target: Note = local ? row : { id: row.id, title: row.title, baseId: row.baseId, subtitle: row.path }
+          return (
+            <div key={noteKey(target)} className="row">
+              <Entry className="entry" onClick={panel === 'trash' ? undefined : (event) => onOpen(target, event.metaKey)}>
+                {fileIcon}
+                <span className="details">
+                  <span>{row.title || '未命名文档'}</span>
+                  <small>{local ? row.subtitle : row.path}</small>
+                </span>
+                {panel === 'recent' && row.lastOpenedAt != null && <small>{recentTime(row.lastOpenedAt)}</small>}
+              </Entry>
+              {panel === 'trash' && !local && <>
+                <button onClick={() => onRestore(row)}>恢复</button>
+                <button className="danger" onClick={() => onPurge(row)}>彻底删除</button>
+              </>}
+            </div>
+          )
+        })}
       </div>
-      {(page > 0 || docs.length === pageSize) && (
+      {(pages.length > 1 || rows.length === pageSize) && (
         <footer>
-          <button disabled={!page} onClick={() => setRequest({ ...request, page: page - 1 })}>
-            上一页
-          </button>
-          第 {page + 1} 页
-          <button
-            disabled={docs.length < pageSize}
-            onClick={() => setRequest({ ...request, page: page + 1 })}
-          >
-            下一页
-          </button>
+          <button disabled={pages.length === 1} onClick={() => setPages(pages.slice(0, -1))}>上一页</button>
+          第 {pages.length} 页
+          <button disabled={rows.length < pageSize} onClick={() => {
+            const local = rows.filter((row) => 'folderId' in row).length
+            setPages([...pages, { file: cursor.file + local, offset: cursor.offset + rows.length - local }])
+          }}>下一页</button>
         </footer>
       )}
     </>

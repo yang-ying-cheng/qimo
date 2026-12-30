@@ -13,8 +13,8 @@ const CONFLICT: &str = "CONFLICT: 文件已在其他应用中修改，未覆盖�
 
 #[derive(Serialize)]
 pub struct Document {
-    pub(super) text: Option<String>,
-    pub(super) revision: String,
+    pub(crate) text: Option<String>,
+    pub(crate) revision: String,
 }
 
 fn check(path: &Path) -> Result<()> {
@@ -25,7 +25,7 @@ fn check(path: &Path) -> Result<()> {
     }
 }
 
-pub(super) fn read(path: &Path, known_revision: Option<&str>) -> Result<Document> {
+pub(crate) fn read(path: &Path, known_revision: Option<&str>) -> Result<Document> {
     check(path)?;
     let mut file = open_file(path).map_err(io_error)?;
     // Our own saves also produce filesystem events. Verify the digest in a
@@ -139,7 +139,7 @@ fn preserve_metadata(original: &File, target: &File, before: &Metadata) -> io::R
     Ok(())
 }
 
-pub(super) fn save(path: &Path, text: &str, revision: &str) -> Result<String> {
+pub(crate) fn save(path: &Path, text: &str, revision: &str) -> Result<String> {
     check(path)?;
     let original = regular_file(path, true).map_err(io_error)?;
     let before = original.metadata().map_err(io_error)?;
@@ -184,7 +184,7 @@ pub(super) fn save(path: &Path, text: &str, revision: &str) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-pub(super) fn save_copy(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn save_copy(path: &Path, text: &str) -> Result<()> {
     check(path)?;
     let mut file = NamedTempFile::new_in(path.parent().ok_or("文件路径无效")?).map_err(io_error)?;
     file.write_all(text.as_bytes()).map_err(io_error)?;

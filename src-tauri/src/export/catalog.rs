@@ -2,8 +2,36 @@ use super::{DbResult, Format, Layout};
 use crate::store::publication;
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use rusqlite::{Connection, OptionalExtension};
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, io::Write};
 use unicode_normalization::UnicodeNormalization;
+
+// One record per exported node in sibling order. No database IDs or local
+// absolute paths. Save the original title only if the disk name differs.
+pub(crate) const OUTLINE: &str = ".qimo-catalog.v1.jsonl";
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Kind {
+    Note,
+    Parent,
+    Group,
+    Empty,
+    Attachment,
+}
+
+impl Kind {
+    pub(super) fn write(
+        self,
+        out: &mut dyn Write,
+        path: &str,
+        title: Option<&str>,
+    ) -> DbResult<()> {
+        serde_json::to_writer(&mut *out, &(path, self, title))?;
+        out.write_all(b"\n")?;
+        Ok(())
+    }
+}
 
 pub(super) struct Note {
     pub id: i64,
@@ -59,7 +87,34 @@ impl Catalog {
     }
 
     // The partial document_tree index supplies sibling order. Never scan bodies in this pass.
-    pub fn read(db: &Connection, id: i64, format: Format, layout: Layout) -> DbResult<Self> {
+    pub fn read(
+        db: &Connection,
+        id: i64,
+        format: Format,
+        layout: Layout,
+        outline: &mut dyn Write,
+    ) -> DbResult<Self> {
+        Self::read_scope(db, id, None, format, layout, outline)
+    }
+
+    pub(super) fn selected(
+        db: &Connection,
+        ids: &[i64],
+        format: Format,
+        layout: Layout,
+        outline: &mut dyn Write,
+    ) -> DbResult<Self> {
+        Self::read_scope(db, 0, Some(ids), format, layout, outline)
+    }
+
+    fn read_scope(
+        db: &Connection,
+        id: i64,
+        ids: Option<&[i64]>,
+        format: Format,
+        layout: Layout,
+        outline: &mut dyn Write,
+    ) -> DbResult<Self> {
         // A full book also includes never-published notes. For previously
         // published notes, an in-progress edit must remain private.
         let (draft, join) = if publication::installed(db)? {
@@ -70,16 +125,33 @@ impl Catalog {
         } else {
             ("0", "")
         };
+        let scope = if ids.is_some() {
+            "d.id IN (SELECT value FROM json_each(?))"
+        } else {
+            "d.base_id=?"
+        };
         let mut query = db.prepare(&format!(
             "SELECT d.id, d.parent_id, d.title, b.id IS NOT NULL, {draft}
              FROM document d LEFT JOIN document_body b ON b.document_id=d.id {join}
-             WHERE d.base_id=? AND d.deleted_at IS NULL
+             WHERE {scope} AND d.deleted_at IS NULL
              ORDER BY d.parent_id, d.sort_order, d.id"
         ))?;
         let mut groups = HashMap::<Option<i64>, Vec<Entry>>::new();
-        let mut rows = query.query([id])?;
+        let selected = ids.map(|items| {
+            items
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+        });
+        let mut rows = match ids {
+            Some(items) => query.query([serde_json::to_string(items)?])?,
+            None => query.query([id])?,
+        };
         while let Some(row) = rows.next()? {
-            groups.entry(row.get(1)?).or_default().push(Entry {
+            let parent = row
+                .get::<_, Option<i64>>(1)?
+                .filter(|p| selected.as_ref().is_none_or(|ids| ids.contains(p)));
+            groups.entry(parent).or_default().push(Entry {
                 id: row.get(0)?,
                 title: row.get(2)?,
                 has_body: row.get(3)?,
@@ -87,6 +159,11 @@ impl Catalog {
             });
         }
 
+        if let Some(ids) = ids {
+            if groups.values().map(Vec::len).sum::<usize>() != ids.len() {
+                return Err("导出文档已变化，请重新选择".into());
+            }
+        }
         // Process siblings together. Resource deduplication for a directory can then
         // be discarded as soon as its last note is written.
         let mut pending = vec![(None, String::new())];
@@ -112,21 +189,37 @@ impl Catalog {
                     }
                 }
                 let stem = names.unique(&stem, "");
-                let path = format!("{dir}{stem}");
+                let mut path = format!("{dir}{stem}");
+                let title = (entry.title != stem).then_some(entry.title.as_str());
+                let empty = !entry.has_body && !entry.draft;
                 if branch {
                     pending.push((Some(entry.id), format!("{path}/")));
                     // Imported grouping nodes have no body. A parent with its own
                     // text gets both "Title.md" and "Title/Child.md".
-                    if !entry.has_body && !entry.draft {
+                    if empty {
+                        if format != Format::Pdf {
+                            Kind::Group.write(outline, &path, title)?;
+                        }
                         continue;
                     }
+                }
+                path.push_str(ext);
+                if format != Format::Pdf {
+                    let kind = if empty {
+                        Kind::Empty
+                    } else if branch {
+                        Kind::Parent
+                    } else {
+                        Kind::Note
+                    };
+                    kind.write(outline, &path, title)?;
                 }
                 indices.insert(entry.id, notes.len());
                 notes.push(Note {
                     id: entry.id,
                     parent,
                     title: entry.title,
-                    path: format!("{path}{ext}"),
+                    path,
                     draft: entry.draft,
                 });
             }

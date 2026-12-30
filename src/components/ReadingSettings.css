@@ -1,0 +1,90 @@
+.reading-options label {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  gap: 12px;
+  font-size: 13px;
+}
+.reading-options label > :first-child {
+  margin-left: auto;
+}
+.reading-options :is(input, select) {
+  accent-color: var(--accent);
+}
+.reading-options select {
+  padding: 4px 6px;
+  min-width: 168px;
+  color: var(--ink);
+  background-color: var(--paper);
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.reading-options output {
+  text-align: right;
+  min-width: 64px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.reading-options h3 {
+  margin: 14px 0 4px;
+}
+.reading-sample {
+  margin: 14px 0;
+  padding: 16px;
+  background: var(--panel);
+  border-radius: 8px;
+  font: var(--body-size)/var(--body-leading) var(--body-font, -apple-system, sans-serif);
+}
+.reading-sample > div {
+  margin-bottom: var(--body-gap);
+}
+.reading-sample code {
+  font: var(--mono-size)/1.5 var(--mono-font);
+}
+.workspace:not([data-width='standard']) .page-scroll article {
+  box-sizing: border-box;
+  max-width: calc(var(--column-width) + 2 * clamp(40px, 5vw, 75px));
+}
+.workspace:not([data-width='standard']) textarea.markdown-editor {
+  padding-inline: max(32px, (100% - var(--column-width)) / 2);
+}
+.workspace[data-reading-font] :is(.page-scroll .markdown-body, .lake-root .ne-engine, .ne-engine ne-p:not([style*='font-family'])) {
+  font-family: var(--body-font) !important;
+}
+.workspace[data-reading-size] :is(.page-scroll .markdown-body, .lake-root .ne-engine, .ne-engine ne-p:not([style*='font-size'])) {
+  font-size: var(--body-size) !important;
+}
+.workspace[data-reading-line] :is(.page-scroll .markdown-body, .lake-root .ne-engine, .ne-engine ne-p:not([style*='line-height'])) {
+  line-height: var(--body-leading) !important;
+}
+.workspace[data-spacing] :is(.markdown-body > p, .ne-engine > ne-p, .ne-engine > [ne-role='render-unit'] > ne-p) {
+  padding-bottom: var(--body-gap);
+}
+.workspace[data-code] :is(.markdown-editor, .markdown-body pre, .markdown-body code, .lake-root .CodeMirror, .lake-root .cm-editor, .lake-root .cm-content, .lake-root ne-code, .lake-root code) {
+  font-family: var(--mono-font) !important;
+  font-size: var(--mono-size) !important;
+}
+.workspace[data-wrap='false'] textarea.markdown-editor {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.workspace[data-images='original'] :is(.markdown-body img, .ne-viewer .ne-image) {
+  max-width: none !important;
+}
+.workspace[data-images='original'] .ne-viewer :is(.ne-image-wrap, .ne-image-content, .ne-image-box) {
+  max-width: none !important;
+  overflow: visible;
+}
+.workspace[data-tables='fit'] :is(.markdown-body table, .ne-viewer table.ne-table) {
+  display: table;
+  width: 100% !important;
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+.workspace[data-tables='fit'] .ne-viewer :is(ne-table-wrap, ne-table-inner-wrap, ne-table-box) {
+  max-width: 100% !important;
+}
+.workspace[data-tables='fit'] .ne-viewer .ne-table col {
+  width: auto !important;
+}
