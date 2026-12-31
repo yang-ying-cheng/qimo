@@ -1,10 +1,13 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { Minus, Plus, Maximize, X } from 'lucide-react'
-import { localImage, type Crop, type ImageInfo, type ImageView } from '../lakeImages'
+import { ChevronLeft, ChevronRight, Minus, Plus, Maximize, X } from 'lucide-react'
+import { localImage, type Crop, type ImageGallery, type ImageInfo, type ImageView } from '../lakeImages'
 import './ImagePreview.css'
 
 interface Props extends ImageView {
+  index: number
+  count: number
+  onSelect(index: number): void
   onClose(): void
 }
 
@@ -74,7 +77,27 @@ function windowSize() {
   return { width: innerWidth, height: innerHeight }
 }
 
-export default function ImagePreview({ src, crop, rotation: angle = 0, onClose }: Props) {
+export default function ImagePreview({
+  images,
+  index: start,
+  onClose,
+}: ImageGallery & { onClose(): void }) {
+  const [index, setIndex] = useState(start)
+  // Mount just the current occurrence. Late metadata, tiles and zoom from
+  // the previous image must never affect the new one, even for repeated URLs.
+  return (
+    <PreviewFrame
+      key={index}
+      {...images[index]}
+      index={index}
+      count={images.length}
+      onSelect={setIndex}
+      onClose={onClose}
+    />
+  )
+}
+
+function PreviewFrame({ src, crop, rotation: angle = 0, index, count, onSelect, onClose }: Props) {
   const dialog = useRef<HTMLDivElement>(null)
   const drag = useRef<{ x: number; y: number }>()
   const [original, setOriginal] = useState(false)
@@ -204,6 +227,8 @@ export default function ImagePreview({ src, crop, rotation: angle = 0, onClose }
 
   function key(event: React.KeyboardEvent) {
     if (event.key === 'Escape') onClose()
+    else if (event.key === 'ArrowLeft') onSelect(Math.max(0, index - 1))
+    else if (event.key === 'ArrowRight') onSelect(Math.min(count - 1, index + 1))
     else if (event.key === '+' || event.key === '=') scale(1.25)
     else if (event.key === '-') scale(1 / 1.25)
     else if (event.key === '0') fit()
@@ -281,6 +306,27 @@ export default function ImagePreview({ src, crop, rotation: angle = 0, onClose }
         <X />
       </button>
       <div className="controls">
+        {count > 1 && (
+          <div className="image-navigation">
+            <button
+              aria-label="上一张"
+              title="上一张（←）"
+              disabled={index === 0}
+              onClick={() => onSelect(index - 1)}
+            >
+              <ChevronLeft />
+            </button>
+            <span aria-live="polite">{index + 1} / {count}</span>
+            <button
+              aria-label="下一张"
+              title="下一张（→）"
+              disabled={index === count - 1}
+              onClick={() => onSelect(index + 1)}
+            >
+              <ChevronRight />
+            </button>
+          </div>
+        )}
         <button aria-label="缩小" disabled={!loaded} onClick={() => scale(1 / 1.25)}>
           <Minus />
         </button>

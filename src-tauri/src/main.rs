@@ -163,6 +163,7 @@ fn main() {
             store::load_document,
             store::mark_opened,
             store::save_document,
+            store::tasks::set_document_tasks,
             store::publish_document,
             store::actions::document_info,
             store::actions::duplicate_document,

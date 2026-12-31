@@ -129,9 +129,9 @@ pub(super) fn scan(
     let mut collect = |src: &str, reference: Reference<'_>| -> DbResult<()> {
         let image = matches!(reference, Reference::Image);
         match target(root, note, src, reference) {
-            Some(Target::Image(src)) => media.collect_file(root, index, note, &src, None)?,
+            Some(Target::Image(src)) => media.collect_file(root, index, &src, None)?,
             Some(Target::Attachment(path, name)) => {
-                media.collect_file(root, index, note, &path, Some(&name))?
+                media.collect_file(root, index, &path, Some(&name))?
             }
             Some(Target::Document(key))
                 if !documents.contains(key.as_str()) && !aliases.contains_key(&key) =>
@@ -176,6 +176,9 @@ fn image_card<'a>(root: &Path, note: &str, media: &Media, src: &str, alt: &str) 
                 format!(r#"<card type="inline" name="image" value="{value}"></card>"#).into(),
             );
         }
+        if key.starts_with("http://") || key.starts_with("https://") {
+            return Event::Text("".into());
+        }
     }
     Event::Text(format!("〔图片未导入 {alt}〕").into())
 }
@@ -210,7 +213,9 @@ pub(super) fn body(
     aliases: &HashMap<String, String>,
     attachments: &HashSet<String>,
 ) -> (String, String) {
-    let mut parser = events(text);
+    let mut parser = events(text).peekable();
+    let mut task_id = 0;
+    let mut task_paragraph = false;
     let mut lake = String::with_capacity(text.len());
     let mut plain = String::new();
     let mut linked = false;
@@ -305,7 +310,32 @@ pub(super) fn body(
             Event::Rule => {
                 Event::Html(r#"<card type="block" name="hr" value="data:%7B%7D"></card>"#.into())
             }
-            Event::TaskListMarker(done) => Event::Text(if done { "☑ " } else { "☐ " }.into()),
+            Event::Start(Tag::Item) => {
+                // Loose Markdown lists wrap the first line in a paragraph.
+                // Lake expects the checkbox to be the first child of the item.
+                let paragraph = matches!(parser.peek(), Some(Event::Start(Tag::Paragraph)));
+                if paragraph {
+                    parser.next();
+                }
+                if let Some(&Event::TaskListMarker(done)) = parser.peek() {
+                    parser.next();
+                    task_id += 1;
+                    task_paragraph = paragraph;
+                    plain.push_str(if done { "[X] " } else { "[ ] " });
+                    Event::Html(format!(
+                        r#"<li id="qimo-task-{task_id}" class="lake-list-node lake-list-task"><card type="inline" name="checkbox" value="data:{done}"></card>"#
+                    ).into())
+                } else if paragraph {
+                    Event::Html("<li><p>".into())
+                } else {
+                    Event::Start(Tag::Item)
+                }
+            }
+            Event::End(TagEnd::Paragraph) if task_paragraph => {
+                task_paragraph = false;
+                plain.push('\n');
+                Event::Html("".into())
+            }
             other => {
                 match &other {
                     Event::Text(s) | Event::Code(s) => plain.push_str(s),

@@ -335,6 +335,12 @@ body {
 .lake-root img[src^='qimo:'] {
   cursor: zoom-in;
 }
+.lake-root .ne-viewer ne-tli-i.ne-checkbox {
+  cursor: pointer;
+}
+.lake-root .ne-viewer ne-tli-i.ne-checkbox:not(.ne-checkbox-checked):hover .ne-checkbox-inner {
+  border-color: var(--lakex-editor-color-theme);
+}
 .lake-root .ne-viewer .ne-image-wrap .ne-image {
   transition: none;
 }

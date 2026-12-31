@@ -44,11 +44,11 @@ import { useWorkspace } from './useWorkspace'
 import { hint, useBindings } from './shortcuts'
 import { useWindow } from './useWindow'
 import { pageUrl, returnToNote, visitPage } from './pageLinks'
-import type { ImageView } from './lakeImages'
+import type { ImageGallery } from './lakeImages'
 
 export default function App() {
   const [iconId, setIconId] = useState<number>()
-  const [preview, setPreview] = useState<ImageView>()
+  const [preview, setPreview] = useState<ImageGallery>()
   const [docSide, setDocSide] = useState<{ id: number; panel: DocumentPanel }>()
   const [focusMode, setFocusMode] = useState(false)
   const [network, setNetwork] = useState<{ returnFocus: HTMLElement | null }>()
@@ -530,6 +530,7 @@ export default function App() {
                   )}
                   onTitle={actions.editTitle}
                   onChanged={actions.changed}
+                  onTasksSaved={actions.tasksSaved}
                   onFail={notify}
                   onPreview={setPreview}
                 />

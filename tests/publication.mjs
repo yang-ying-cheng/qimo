@@ -61,6 +61,19 @@ function fixture() {
           note.draft = args
           if (note.new) note.title = args.title
           return args.content
+        case 'set_document_tasks': {
+          window.taskWrites.push(args)
+          if (window.holdSave) await new Promise((resolve) => { window.releaseSave = resolve })
+          if (window.rejectTasks) throw new Error('模拟待办写入失败')
+          const body = document.createElement('template')
+          body.innerHTML = note.content
+          const cards = body.content.querySelectorAll('card[name="checkbox"]')
+          for (const { index, checked } of args.tasks) {
+            cards[index].setAttribute('value', 'data:' + checked)
+          }
+          note.content = body.innerHTML
+          return
+        }
         case 'publish_document':
           if (window.rejectPublish) throw new Error('模拟发布失败')
           if (note.draft) Object.assign(note, note.draft)
@@ -293,6 +306,79 @@ async function checkDocumentPanels() {
   }
 }
 
+async function checkReadingTasks() {
+  await page.reload()
+  await heading.getByText('出版测试').waitFor()
+  await page.evaluate(() => {
+    const rows = ['id="task-a"', 'data-lake-id="task-b"', ''].map((id) =>
+      '<li class="lake-list-node lake-list-task" ' + id + '>' +
+      '<card type="inline" name="checkbox" value="data:false"></card><span>同名待办</span></li>')
+    docs[1].content = '<ul class="lake-list">' + rows.join('') + '</ul>'
+    window.taskWrites = []
+    window.holdSave = true
+  })
+  await button('另一个文档').click()
+  const boxes = layer.locator('ne-tli-i.ne-checkbox')
+  const states = () => boxes.evaluateAll((items) =>
+    items.map((item) => item.classList.contains('ne-checkbox-checked')))
+  await boxes.first().waitFor()
+  assert.equal(await boxes.first().evaluate((el) => getComputedStyle(el).cursor), 'pointer')
+  await layer.locator('ne-tli-c').first().click()
+  assert.deepEqual(await states(), [false, false, false])
+
+  // A slow write must not block the next check or lose a subsequent uncheck.
+  await boxes.nth(1).click()
+  await page.waitForFunction(() => window.releaseSave)
+  assert.deepEqual(await states(), [false, true, false])
+  assert.deepEqual(await page.evaluate(() => taskWrites[0]), {
+    id: 2, tasks: [{ id: 'task-b', index: 1, checked: true }],
+  })
+  await boxes.nth(1).click()
+  await boxes.nth(2).click()
+  assert.deepEqual(await states(), [false, false, true])
+  assert.equal(await count('set_document_tasks'), 1)
+  assert.equal(await edit.count(), 0)
+  await page.evaluate(() => { window.holdSave = false; releaseSave() })
+  await button('出版测试').click()
+  await heading.getByText('出版测试').waitFor()
+  await button('另一个文档').click()
+  await boxes.first().waitFor()
+  assert.deepEqual(await states(), [false, false, true])
+
+  await page.evaluate(() => { window.rejectTasks = true })
+  await boxes.first().click()
+  await page.getByText(/模拟待办写入失败/).waitFor()
+  assert.deepEqual(await states(), [false, false, true])
+  await page.evaluate(() => { window.rejectTasks = false })
+  await boxes.nth(1).click()
+  await button('编辑').click()
+  await edit.waitFor()
+  assert.deepEqual(await states(), [false, true, true])
+  assert.equal(await count('save_document'), 0)
+  assert.equal(await count('publish_document'), 0)
+
+  // A tiled viewer mounts sections progressively. The ordinal must include
+  // the tasks outside the viewport, even when the visible labels repeat.
+  await button('出版测试').click()
+  await heading.getByText('出版测试').waitFor()
+  await page.evaluate(() => {
+    const rows = Array.from({ length: 480 }, (_, i) =>
+      '<li class="lake-list-node lake-list-task" id="row-' + i + '">' +
+      '<card type="inline" name="checkbox" value="data:false"></card><span>同名</span></li>')
+    docs[1].content = '<ul class="lake-list">' + rows.join('') + '</ul>'
+  })
+  await button('另一个文档').click()
+  await boxes.first().waitFor()
+  await layer.locator('.page-scroll').evaluate((el) => { el.scrollTop = el.scrollHeight })
+  const last = layer.locator('ne-tli:has(#row-479) ne-tli-i')
+  await last.click()
+  await page.waitForFunction(() => taskWrites.at(-1).tasks[0].id === 'row-479')
+  assert.deepEqual(await page.evaluate(() => taskWrites.at(-1).tasks), [
+    { id: 'row-479', index: 479, checked: true },
+  ])
+  console.log('Reading tasks, queued changes, reload, rollback and switching to edit passed')
+}
+
 try {
   await serveApp(page, errors)
   await page.addInitScript(fixture)
@@ -405,8 +491,9 @@ try {
   await button('移入回收站').click()
   await heading.getByText('更新成功').waitFor()
   assert.equal(await count('trash_document'), 1)
-  assert.deepEqual(errors, [])
   console.log('First publish, failed publish recovery, info, export progress and cancellation, duplicate, move and trash passed')
+  await checkReadingTasks()
+  assert.deepEqual(errors, [])
 } catch (error) {
   console.error((await page.locator('body').innerText()).slice(-420))
   throw error

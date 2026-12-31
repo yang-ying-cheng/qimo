@@ -27,6 +27,7 @@ export interface MarkdownEditor {
   snapshot: () => Promise<string>
 }
 
+export type MarkdownInput = string | { generation: number; offset: number; checked: boolean }
 export type Resolution = 'copy' | 'discard'
 type Change = { id: string; paths: string[] }
 const lastRoot = 'currentFolder'
@@ -166,10 +167,21 @@ export function createFolderSession(notify: (error: unknown) => void, refresh: (
     if (!deadline) deadline = window.setTimeout(saveOnIdle, 5000)
   }
 
-  function input(text?: string) {
+  function input(change?: MarkdownInput) {
     const file = state.file
-    if (!file?.editing || text === file.text) return
-    if (text !== undefined) file.text = text
+    if (!file) return false
+    if (typeof change === 'object') {
+      if (file.generation !== change.generation || file.editing || file.conflict) return false
+      const { offset, checked } = change
+      const { text } = file
+      const marker = text.slice(offset - 1, offset + 2)
+      if (!(checked ? /^\[\s\]$/ : /^\[[xX]\]$/).test(marker)) return false
+      file.text = text.slice(0, offset) + (checked ? 'x' : ' ') + text.slice(offset + 1)
+    } else {
+      if (!file.editing || change === file.text) return false
+      if (change !== undefined) file.text = change
+    }
+
     edits++
     if (!file.dirty || file.failed) {
       file.dirty = true
@@ -177,6 +189,7 @@ export function createFolderSession(notify: (error: unknown) => void, refresh: (
       refresh()
     }
     if (!composing && !file.conflict) schedule()
+    return true
   }
 
   function composition(active: boolean) {
@@ -193,19 +206,21 @@ export function createFolderSession(notify: (error: unknown) => void, refresh: (
 
   async function persist(file: MarkdownFile) {
     const { path, revision } = file
+    const direct = file.source || !file.editing
     const version = edits
     try {
       const text = await draft(file)
       // Lake also reports image dimensions and undo as changes. Do not touch
       // the file or trigger a filesystem notification on identical Markdown.
-      if (file.source || text !== file.text) {
+      if (direct || text !== file.text) {
         file.revision = await invoke<string>('save_markdown', {
           id: state.current!.id,
           path,
           revision,
           text,
         })
-        if (!file.source) file.text = text
+        // The source editor and reader may have changed file.text during IPC.
+        if (!direct) file.text = text
         noteSaved({ folderId: state.current!.id, path })
         indexChanged(state.current!.id, [path])
       }

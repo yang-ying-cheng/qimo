@@ -34,6 +34,32 @@ fn read(db: &Connection, title: &str) -> DbResult<(String, String)> {
 }
 
 #[test]
+fn markdown_tasks_import_as_interactive_lake_rows() -> DbResult<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::write(
+        root.join("清单.md"),
+        "- [ ] 采购\n  - [X] 茶叶\n\n- [x] 包装\n\n- 普通条目\n\n`- [ ] 示例`",
+    )?;
+    let mut db = memory()?;
+    import(&mut db, &root)?;
+    let (lake, text) = read(&db, "清单")?;
+    assert_eq!(lake.matches("lake-list-task").count(), 3, "{lake}");
+    assert_eq!(
+        lake.matches(r#"name="checkbox" value="data:true""#).count(),
+        2
+    );
+    assert!(lake.contains(r#"name="checkbox" value="data:false""#));
+    assert!(text.contains("茶叶") && text.contains("普通条目"));
+    assert!(lake.contains("<code>- [ ] 示例</code>"));
+    let exported = crate::export::render::render(&lake, false, |_, _| Ok(None))?;
+    for task in ["- [ ] 采购", "- [x] 茶叶", "- [x] 包装"] {
+        assert!(exported.contains(task), "{exported}");
+    }
+    Ok(())
+}
+
+#[test]
 fn markdown_preserves_hierarchy_assets_forward_links_and_snapshot() -> DbResult<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?.join("文档集");
@@ -171,18 +197,16 @@ fn markdown_never_reads_escaped_paths_or_downloads_arbitrary_links() -> DbResult
     Ok(())
 }
 
-#[test]
-#[ignore = "requires permission to listen on the loopback interface"]
-fn markdown_web_download_follows_checked_redirects_and_stores_only_once() -> DbResult<()> {
-    let temp = tempfile::tempdir()?;
-    fs::write(temp.path().join("图文.md"), "![远程](http://image.qimo.invalid/start?s=a%2Fb&v=2)\n\n![重复](http://image.qimo.invalid/start?s=a%2Fb&v=2)\n\n![禁止](http://image.qimo.invalid/bad)\n\n![内网](http://127.0.0.1/a)")?;
+pub(crate) fn image_server(
+    total: usize,
+) -> DbResult<thread::JoinHandle<std::io::Result<Vec<String>>>> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     MOCK_PORT.store(listener.local_addr()?.port(), Ordering::Relaxed);
     let server = thread::spawn(move || -> std::io::Result<Vec<String>> {
         let start = Instant::now();
         let mut requests = Vec::new();
-        while requests.len() < 3 && start.elapsed() < Duration::from_secs(8) {
+        while requests.len() < total && start.elapsed() < Duration::from_secs(8) {
             let (mut socket, _) = match listener.accept() {
                 Ok(result) => result,
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -204,6 +228,7 @@ fn markdown_web_download_follows_checked_redirects_and_stores_only_once() -> DbR
             match request.as_str() {
                 "/start?s=a%2Fb&v=2" => socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: /image\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?,
                 "/bad" => socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?,
+                "/missing" => socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?,
                 "/image" => {
                     write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",IMAGE.len())?;
                     socket.write_all(IMAGE)?;
@@ -215,6 +240,16 @@ fn markdown_web_download_follows_checked_redirects_and_stores_only_once() -> DbR
         requests.sort();
         Ok(requests)
     });
+    Ok(server)
+}
+
+#[test]
+#[ignore = "requires permission to listen on the loopback interface"]
+fn markdown_web_download_follows_checked_redirects_and_stores_only_once() -> DbResult<()> {
+    let temp = tempfile::tempdir()?;
+    fs::write(temp.path().join("图文.md"), "![远程](http://image.qimo.invalid/start?s=a%2Fb&v=2)\n\n![重复](http://image.qimo.invalid/start?s=a%2Fb&v=2)\n\n![禁止](http://image.qimo.invalid/bad)\n\n![内网](http://127.0.0.1/a)")?;
+    let _guard = crate::lakebook::transfer::MOCK_LOCK.lock().unwrap();
+    let server = image_server(3)?;
     let mut db = memory()?;
     let result = import(&mut db, &temp.path().canonicalize()?)?;
     assert_eq!(
@@ -310,5 +345,21 @@ fn folder_worker_benchmark() -> DbResult<()> {
     }
     drop(db);
     temp.close()?;
+    Ok(())
+}
+
+#[test]
+fn unreadable_markdown_skips_only_the_bad_note() -> DbResult<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::write(root.join("坏文件.md"), [0xff, 0xfe])?;
+    fs::write(root.join("正常.md"), "有效正文 [链接](坏文件.md)")?;
+    let mut db = memory()?;
+    let result = import(&mut db, &root)?;
+    assert_eq!(result.documents, 1);
+    assert_eq!(result.skipped.len(), 1);
+    assert_eq!(result.skipped[0].title, "坏文件");
+    let (lake, _) = read(&db, "正常")?;
+    assert!(lake.contains("有效正文") && !lake.contains("qimo.invalid/documents"));
     Ok(())
 }

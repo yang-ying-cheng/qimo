@@ -227,6 +227,7 @@ async function run() {
   await body.waitFor({ state: 'hidden' })
   await picture.click()
   await preview.waitFor()
+  assert.equal(await page.locator('.image-navigation').count(), 0)
   await page.keyboard.press('Escape')
   await page.evaluate(() => {
     window.tall = true
@@ -250,6 +251,7 @@ async function run() {
     window.tall = false
   })
   console.log('Long PNG preview, limited tile count and drag passed', { tileCount })
+  await checkGallery(page, pasted.content)
   console.log(
     'Native paste, stable URL, double click, edit/view preview, zoom, original, Escape passed',
   )
@@ -463,6 +465,53 @@ async function run() {
   assert.deepEqual(errors, [])
 }
 
+async function checkGallery(page, seed) {
+  await page.evaluate((seed) => {
+    const card = seed.match(/<card .*?<\/card>/)[0]
+    const content = [42, 42, 43].map((id, i) => {
+      const image = card.replace(/value="data:([^"]+)"/, (_, data) => {
+        const value = JSON.parse(decodeURIComponent(data))
+        value.id = 'pic' + i
+        value.src = 'qimo://localhost/images/' + id
+        value.rotation = i === 1 ? 90 : 0
+        value.crop = i === 1 ? [0, 0, 0.5, 1] : [0, 0, 1, 1]
+        return 'value="data:' + encodeURIComponent(JSON.stringify(value)) + '"'
+      })
+      return '<p>' + image + '</p>'
+    }).join('')
+    openPage(content, true)
+  }, seed)
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  const counter = page.locator('.image-navigation span')
+  const frame = page.locator('.lightbox .image-frame.loaded')
+  await page.locator('.lake-root img.ne-image').nth(1).click()
+  await frame.waitFor()
+  assert.equal(await counter.textContent(), '2 / 3')
+  assert.match(await frame.getAttribute('style'), /rotate\(-90deg\)/)
+  assert.equal(await frame.evaluate((el) => el.offsetWidth * 2), await frame.evaluate((el) => el.offsetHeight))
+  await button('放大').click()
+  await button('查看原图').click()
+  await button('下一张').click()
+  await frame.locator('img[src$="/preview/43"]').waitFor()
+  assert.equal(await counter.textContent(), '3 / 3')
+  assert.ok(await button('下一张').isDisabled())
+  await page.keyboard.press('ArrowRight')
+  assert.equal(await counter.textContent(), '3 / 3')
+  await button('上一张').click()
+  await frame.waitFor()
+  assert.match(await frame.getAttribute('style'), /rotate\(-90deg\)/)
+  await page.keyboard.press('ArrowLeft')
+  await frame.waitFor()
+  assert.equal(await counter.textContent(), '1 / 3')
+  assert.ok(await button('上一张').isDisabled())
+  assert.equal(await frame.evaluate((el) => el.offsetWidth === el.offsetHeight), true)
+  await page.keyboard.press('ArrowRight')
+  assert.equal(await counter.textContent(), '2 / 3')
+  await page.keyboard.press('Escape')
+  await counter.waitFor({ state: 'hidden' })
+  console.log('Reading gallery, repeated sources, crop, rotation, original and navigation passed')
+}
+
 async function checkReadingScroll(page) {
   const height = await page.evaluate(async () => {
     const scroller = document.querySelector('.page-scroll')
@@ -493,6 +542,15 @@ async function checkReadingScroll(page) {
     () => document.querySelector('.outline .here')?.textContent === '文档章节57',
   )
   assert.equal(await page.locator('.outline .here').count(), 1)
+  const before = await page.locator('.page-scroll').evaluate((el) => el.scrollTop)
+  await photos.nth(57).locator('.ne-image-loaded img').click()
+  await page.locator('.lightbox img[src$="/preview/2057"]').waitFor()
+  assert.equal(await page.locator('.image-navigation span').textContent(), '58 / 200')
+  await page.keyboard.press('ArrowRight')
+  await page.locator('.lightbox img[src$="/preview/2058"]').waitFor()
+  assert.deepEqual([...images].filter((src) => src.startsWith('/preview/')), ['/preview/2057', '/preview/2058'])
+  await page.keyboard.press('Escape')
+  assert.equal(await page.locator('.page-scroll').evaluate((el) => el.scrollTop), before)
   console.log('Reading scroll, stable image layout, reverse wheel and outline passed')
 }
 

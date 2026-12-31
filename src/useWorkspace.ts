@@ -863,11 +863,12 @@ function createWorkspace(notify: (message: unknown) => void) {
         // A queued progress event must never replace the final report.
         onProgress.onmessage = () => {}
       }
-      if (result) {
+      if (result?.baseId != null) {
         indexChanged()
         await openImported(result)
+      } else {
+        ui.importStatus = result ? importView(result) : undefined
       }
-      else ui.importStatus = undefined
     }, folder ? '正在转换文件夹…' : folder === null ? '请选择要导入的文件夹' : '请选择语雀 Lakebook 文件')
   }
 
@@ -974,6 +975,10 @@ function createWorkspace(notify: (message: unknown) => void) {
     editor,
     flush,
     changed: session.changed,
+    tasksSaved(id: number) {
+      session.tasksSaved(id)
+      ui.homeView.overview = undefined
+    },
     editTitle: session.editTitle,
     dispose() {
       cleanupPosition?.()

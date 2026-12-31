@@ -1,4 +1,5 @@
 //! Index the TAR without extracting filenames to disk. Only one note is decoded at a time.
+use super::{SkipReason, Skipped};
 use crate::store::DbResult;
 use serde::Deserialize;
 use std::{
@@ -60,10 +61,28 @@ struct Book {
 }
 
 #[derive(Deserialize)]
+#[serde(from = "serde_json::Value")]
 struct DocInfo {
-    id: i64,
+    id: Option<i64>,
     slug: String,
     title: String,
+    sheet: bool,
+}
+
+// The manifest can mix notes and other records with null or numeric fields.
+// Decode one metadata row at a time so a bad entry does not reject the book.
+impl From<serde_json::Value> for DocInfo {
+    fn from(value: serde_json::Value) -> Self {
+        let id = &value["id"];
+        Self {
+            id: id.as_i64().or_else(|| id.as_str()?.parse().ok()),
+            slug: value["slug"].as_str().unwrap_or_default().into(),
+            title: value["title"].as_str().unwrap_or_default().into(),
+            sheet: ["type", "format", "doc_type", "docType"]
+                .iter()
+                .any(|&k| value[k].as_str().is_some_and(is_sheet)),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -78,6 +97,8 @@ struct TocItem {
     parent_uuid: String,
     #[serde(default)]
     doc_id: String,
+    #[serde(default, alias = "docType")]
+    doc_type: String,
     #[serde(default)]
     level: usize,
     #[serde(default)]
@@ -91,12 +112,39 @@ struct DocumentFile {
 
 #[derive(Deserialize)]
 struct Body {
+    #[serde(rename = "type")]
+    kind: Option<serde_json::Value>,
+    format: Option<serde_json::Value>,
+    #[serde(alias = "docType")]
+    doc_type: Option<serde_json::Value>,
     slug: String,
     body_draft_asl: Option<String>,
     body_asl: Option<String>,
     body_draft: Option<String>,
     body: Option<String>,
     content_updated_at: Option<String>,
+}
+
+pub(super) enum Document {
+    Lake(String, Option<String>),
+    Unsupported(&'static str),
+}
+
+const SHEET: &str = "暂不支持独立表格";
+
+fn is_sheet(kind: &str) -> bool {
+    matches!(
+        kind.to_ascii_lowercase().as_str(),
+        "sheet" | "sheets" | "table" | "spreadsheet" | "lake_sheet" | "lakesheet" | "表格"
+    )
+}
+
+fn sheet_metadata(fields: [&Option<serde_json::Value>; 3]) -> bool {
+    fields
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .any(is_sheet)
 }
 
 pub(super) struct Node {
@@ -137,7 +185,7 @@ fn toc_batches(mut input: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Archive {
-    pub fn open(path: &Path) -> DbResult<Self> {
+    pub fn open(path: &Path, skipped: &mut Skipped) -> DbResult<Self> {
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
         let mut entries = HashMap::new();
@@ -183,31 +231,57 @@ impl Archive {
                 Some((path, entry))
             })
             .collect::<HashMap<_, _>>();
-        let by_id: HashMap<_, _> = docs.iter().map(|d| (d.id, &d.slug)).collect();
+        let by_id: HashMap<_, _> = docs.iter().filter_map(|d| Some((d.id?, d))).collect();
         let mut nodes = Vec::with_capacity(docs.len());
         let mut seen = HashSet::new();
+        let mut listed_without_slug = HashSet::new();
         let mut parents = Vec::new();
         let mut uuids = HashSet::new();
         for batch in toc_batches(&book.toc) {
-            for item in serde_yaml_ng::from_str::<Vec<TocItem>>(batch)? {
-                let slug = match item.kind.as_str() {
-                    "META" => continue,
-                    "TITLE" => None,
-                    "DOC" => {
-                        let slug = item
-                            .doc_id
-                            .parse::<i64>()
-                            .ok()
-                            .and_then(|id| by_id.get(&id))
-                            .copied()
-                            .cloned()
-                            .unwrap_or(item.url);
-                        if slug.is_empty() || !seen.insert(slug.clone()) {
-                            return Err(format!("文档标识缺失或重复（{}）", item.title).into());
+            for mut item in serde_yaml_ng::from_str::<Vec<TocItem>>(batch)? {
+                if item.kind == "META" {
+                    continue;
+                }
+                let slug = if item.kind == "TITLE" {
+                    None
+                } else {
+                    let doc = item
+                        .doc_id
+                        .parse::<i64>()
+                        .ok()
+                        .and_then(|id| by_id.get(&id));
+                    if let Some(d) = doc {
+                        if item.title.trim().is_empty() {
+                            item.title.clone_from(&d.title);
                         }
-                        Some(slug)
+                        if d.slug.is_empty() {
+                            listed_without_slug.insert(d.id);
+                        }
                     }
-                    _ => return Err(format!("暂不支持该目录类型（{}）", item.kind).into()),
+                    let slug = doc
+                        .map(|d| d.slug.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(item.url);
+                    let duplicate = !slug.is_empty() && !seen.insert(slug.clone());
+                    let reason = if is_sheet(&item.kind)
+                        || is_sheet(&item.doc_type)
+                        || doc.is_some_and(|d| d.sheet)
+                    {
+                        Some(SkipReason::Unsupported(SHEET.into()))
+                    } else if item.kind != "DOC" {
+                        Some(SkipReason::Unsupported(format!(
+                            "暂不支持目录类型 {}",
+                            item.kind
+                        )))
+                    } else if slug.is_empty() || duplicate {
+                        Some(SkipReason::Failed("文档标识缺失或重复".into()))
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = reason {
+                        skipped.insert(nodes.len(), reason);
+                    }
+                    Some(slug)
                 };
                 // The serialized TOC is preorder. Cross-check depth against Yuque's parent pointer.
                 if item.level > parents.len()
@@ -239,7 +313,15 @@ impl Archive {
         drop(by_id);
         let mut unlisted = 0;
         for doc in docs {
-            if seen.insert(doc.slug.clone()) {
+            if doc.slug.is_empty() && listed_without_slug.contains(&doc.id) {
+                continue;
+            }
+            if doc.slug.is_empty() || seen.insert(doc.slug.clone()) {
+                if doc.sheet {
+                    skipped.insert(nodes.len(), SkipReason::Unsupported(SHEET.into()));
+                } else if doc.slug.is_empty() {
+                    skipped.insert(nodes.len(), SkipReason::Failed("文档标识缺失".into()));
+                }
                 nodes.push(Node {
                     title: doc.title,
                     parent: None,
@@ -270,31 +352,45 @@ impl Archive {
         })
     }
 
-    pub fn document(&self, index: usize) -> DbResult<(String, Option<String>)> {
+    pub fn document(&self, index: usize) -> DbResult<Document> {
         let node = &self.nodes[index];
         let slug = node.slug.as_ref().ok_or("目录分组没有正文")?;
         let entry = self
             .entries
             .get(&format!("{slug}.json"))
-            .ok_or_else(|| format!("缺少文档文件（{}）", node.title))?;
-        let DocumentFile { doc } = entry.json(&self.file)?;
+            .ok_or("导出包中缺少文档文件")?;
+        let DocumentFile { doc } =
+            entry
+                .json(&self.file)
+                .map_err(|err| -> Box<dyn std::error::Error> {
+                    if err.is::<serde_json::Error>() {
+                        "文档数据无法解析".into()
+                    } else {
+                        err
+                    }
+                })?;
+        if sheet_metadata([&doc.kind, &doc.format, &doc.doc_type]) {
+            return Ok(Document::Unsupported(SHEET));
+        }
         if doc.slug != *slug {
-            return Err(format!("文档标识不匹配（{}）", node.title).into());
+            return Err("文档标识不匹配".into());
         }
         let lake = doc
             .body_draft_asl
             .filter(|v| !v.trim().is_empty())
             .or(doc.body_asl)
             .unwrap_or_default();
-        if lake.is_empty()
+        if lake.trim().is_empty()
             && [doc.body, doc.body_draft]
                 .iter()
                 .flatten()
                 .any(|v| !v.is_empty())
         {
-            return Err(format!("文档缺少可编辑的 Lake 正文（{}）", node.title).into());
+            return Ok(Document::Unsupported(
+                "没有可编辑的 Lake 正文，可能是独立表格或其他专有格式",
+            ));
         }
-        Ok((lake, doc.content_updated_at))
+        Ok(Document::Lake(lake, doc.content_updated_at))
     }
 }
 

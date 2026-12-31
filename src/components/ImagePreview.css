@@ -68,6 +68,19 @@
   align-items: center;
   padding: 3px;
 }
+.lightbox .image-navigation {
+  display: flex;
+  align-items: center;
+  margin-right: 5px;
+  padding-right: 5px;
+  border-right: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lightbox .image-navigation span {
+  min-width: 52px;
+  text-align: center;
+}
 .lightbox button {
   display: inline-grid;
   place-items: center;
@@ -79,11 +92,12 @@
   border-radius: 7px;
   cursor: pointer;
 }
-.lightbox button:hover {
+.lightbox button:enabled:hover {
   background: var(--hover);
 }
 .lightbox button:disabled {
   opacity: 0.55;
+  cursor: default;
 }
 .lightbox .percent {
   width: 56px;

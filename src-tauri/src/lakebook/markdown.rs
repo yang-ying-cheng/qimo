@@ -6,7 +6,7 @@ mod render;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use super::{Book, DbResult, Media, Node, Plan, Progress, Report};
+use super::{Book, DbResult, Media, Node, Plan, Progress, Report, SkipReason, Skipped};
 use crate::folders;
 use std::{
     collections::{HashMap, HashSet},
@@ -68,14 +68,25 @@ impl Plan<Folder> {
         let mut snapshot = BufWriter::new(tempfile::tempfile()?);
         let mut offsets = Vec::with_capacity(nodes.len() + 1);
         let mut offset = 0;
-        let mut media = Media::folder()?;
+        let mut media = Media::new()?;
+        let mut skipped = Skipped::new();
         progress.begin("解析 Markdown 和资源清单", nodes.len(), report);
         for (index, node) in nodes.iter().enumerate() {
             offsets.push(offset);
             if let Some(relative) = &node.slug {
-                let text = read_note(&root.join(relative)).map_err(|e| {
-                    format!("无法读取《{relative}》，请确认文件可读并采用 UTF-8 编码。{e}")
-                })?;
+                let text = match read_note(&root.join(relative)) {
+                    Ok(text) => text,
+                    Err(err) => {
+                        skipped.insert(
+                            index,
+                            SkipReason::Failed(format!(
+                                "无法读取 {relative}，请检查文件和 UTF-8 编码。{err}"
+                            )),
+                        );
+                        progress.advance(&node.title, report);
+                        continue;
+                    }
+                };
                 let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
                 render::scan(
                     &root,
@@ -106,6 +117,7 @@ impl Plan<Folder> {
             book,
             media,
             progress,
+            skipped,
         })
     }
 }

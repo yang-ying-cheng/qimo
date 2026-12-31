@@ -19,6 +19,60 @@
 .transfer-dialog h3 .error {
   color: #dc4a47;
 }
+.transfer-dialog h3 .partial {
+  color: #d88b20;
+}
+.import-summary,
+.import-skipped header,
+.import-skipped header div {
+  display: flex;
+  align-items: center;
+}
+.import-summary {
+  margin-top: 12px;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+}
+.import-summary strong,
+.import-skipped strong {
+  font-weight: 500;
+}
+.import-summary strong {
+  color: var(--accent);
+}
+.import-summary + .counts {
+  margin-top: 6px;
+}
+.import-skipped {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.import-skipped header {
+  justify-content: space-between;
+}
+.import-skipped header div,
+.import-skipped li span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.import-skipped header div {
+  gap: 6px;
+}
+.import-dialog .import-skipped ul {
+  padding: 0;
+  margin: 4px 0 0;
+  list-style: none;
+  overscroll-behavior: contain;
+}
+.import-skipped li {
+  padding: 6px 0;
+}
+.import-skipped li span {
+  display: block;
+  margin-top: 2px;
+}
 .transfer-dialog .name {
   margin-top: 16px;
   font-weight: 500;

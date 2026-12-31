@@ -4,6 +4,7 @@ mod database;
 mod deletion;
 pub(crate) mod publication;
 pub(crate) mod search;
+pub mod tasks;
 pub(crate) mod tree;
 
 pub(crate) use database::{initialize, open_reader, version};

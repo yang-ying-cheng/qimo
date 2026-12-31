@@ -3,9 +3,9 @@ import { invoke } from '@tauri-apps/api/core'
 import { FolderOpen, TriangleAlert } from 'lucide-react'
 import { revealPath } from '../batch'
 import type { LocalFolder, FolderNavigation } from '../folderTypes'
-import type { MarkdownEditor, MarkdownFile, Resolution } from '../folderSession'
+import type { MarkdownEditor, MarkdownFile, MarkdownInput, Resolution } from '../folderSession'
 import LakePage from './LakePage'
-import type { ImageView } from '../lakeImages'
+import type { ImageGallery } from '../lakeImages'
 import { currentNote, type OpenMode } from '../note'
 import { followReference, headingOf, isReference, localUrl, modeFor } from '../references'
 import { headingSlug, isWebAddress } from '../pageLinks'
@@ -16,11 +16,11 @@ interface Props {
   file?: MarkdownFile
   outline: boolean
   editor: React.RefObject<MarkdownEditor>
-  onInput: (text?: string) => void
+  onInput: (change?: MarkdownInput) => boolean
   onComposition: (active: boolean) => void
   onResolve: (choice: Resolution) => void
   onOpen: (path: string, anchor?: string) => void
-  onPreview: (image: ImageView) => void
+  onPreview: (gallery: ImageGallery) => void
   subscribe: FolderNavigation['subscribe']
   onFail: (reason: unknown) => void
 }
@@ -115,9 +115,10 @@ function jumpToHeading(headings: HTMLElement[], anchor: string, onFail: Props['o
 }
 
 function Reader({
-  folder, file, outline, onOpen, onPreview, onFail, subscribe,
+  folder, file, outline, onInput, onOpen, onPreview, onFail, subscribe,
 }: Props & { file: MarkdownFile }) {
   const article = useRef<HTMLElement>(null)
+  const renderedGeneration = useRef(0)
   const [headings, setHeadings] = useState<HTMLElement[]>([])
   const [error, setError] = useState('')
   useEffect(() => {
@@ -129,6 +130,8 @@ function Reader({
         const body = article.current
         // Rust escapes raw markup and supplies inert data-src/data-href only.
         body.innerHTML = html
+        // The old preview may still be visible while an external edit is rendering.
+        renderedGeneration.current = file.generation
         const images = prepareImages(body, folder, file.path)
         for (const link of body.querySelectorAll('a[data-href]')) link.setAttribute('href', '#')
         const items = [...body.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')]
@@ -155,12 +158,24 @@ function Reader({
 
   function click(event: React.MouseEvent) {
     const target = event.target as HTMLElement
+    if (target instanceof HTMLInputElement && target.type === 'checkbox') {
+      const offset = Number(target.dataset.taskOffset)
+      const generation = renderedGeneration.current
+      if (!onInput({ generation, offset, checked: target.checked })) event.preventDefault()
+      return
+    }
     const link = target.closest('a')?.dataset.href
     if (link !== undefined) {
       event.preventDefault()
       return openLink({ folder, file, onOpen, onFail }, link, (anchor) => jumpToHeading(headings, anchor, onFail), modeFor(event))
     }
-    if (target instanceof HTMLImageElement && target.naturalWidth) onPreview({ src: target.src })
+    if (target instanceof HTMLImageElement && article.current) {
+      // prepareImages has already replaced external sources with links.
+      // Include lazy images even if their dimensions aren't available yet.
+      const nodes = [...article.current.querySelectorAll<HTMLImageElement>('img[src]')]
+      const index = nodes.indexOf(target)
+      if (index >= 0) onPreview({ images: nodes.map(({ src }) => ({ src })), index })
+    }
   }
 
   return (

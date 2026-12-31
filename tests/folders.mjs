@@ -76,6 +76,20 @@ function install() {
           if (!args.href.startsWith('../第二篇.md#')) throw new Error('Unexpected linked file')
           return { target: { folderId: root.id, path: '第二篇.md' }, draft: false }
         case 'render_markdown':
+          if (args.text === '图集') {
+            const photo = '<img width="64" data-src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">'
+            return '<h1>图集</h1>' + photo + '<img data-src="https://example.invalid/photo.jpg">'
+              + photo + '<p>正文</p>'.repeat(100) + photo
+          }
+          if (args.text.startsWith('# 清单📝')) {
+            if (window.pauseRender) await new Promise((resolve) => { window.resumeRender = resolve })
+            const tasks = [...args.text.matchAll(/^ *- \[([ xX])\] (.+)$/gm)]
+            return '<h1>清单📝</h1>' + tasks.map((task) => {
+              const [line, state, label] = task
+              const offset = task.index + line.indexOf('[') + 1
+              return `<li><input type="checkbox" data-task-offset="${offset}"${state === ' ' ? '' : ' checked'}> ${label}</li>`
+            }).join('')
+          }
           if (args.text === '第二篇正文')
             return '<h1>第二篇正文</h1>' + '<p>内容</p>'.repeat(90)
               + '<h2>目标 章节%20</h2><a data-href="#第二篇正文">返回标题</a>'
@@ -137,6 +151,74 @@ async function expectPreview(text) {
   assert.equal(await source.count(), 0)
 }
 
+async function checkReaderGallery() {
+  await page.evaluate(() => window.changes('图集'))
+  await expectPreview('图集')
+  await page.locator('.markdown-body img').nth(1).click()
+  const position = page.locator('.image-navigation span')
+  await page.locator('.lightbox .image-frame.loaded').waitFor()
+  assert.equal(await position.textContent(), '2 / 3')
+  await page.keyboard.press('ArrowRight')
+  assert.equal(await position.textContent(), '3 / 3')
+  await button('上一张').click()
+  assert.equal(await position.textContent(), '2 / 3')
+  await page.keyboard.press('Escape')
+  await position.waitFor({ state: 'hidden' })
+  assert.deepEqual(await page.evaluate(() => window.writes), [])
+}
+
+async function checkReaderTasks() {
+  const original = '# 清单📝\n\n示例 `- [ ] 同名`  \n\n- [ ] 同名\n  - [X] 同名\n'
+  const first = original.replace('\n- [ ]', '\n- [x]')
+  const both = first.replace('[X]', '[ ]')
+  const boxes = page.locator('.markdown-body input[type=checkbox]')
+  await page.evaluate((text) => {
+    window.changes(text)
+    window.slow = true
+    window.release = undefined
+  }, original)
+  await expectPreview('清单📝')
+  await boxes.first().check()
+  await page.waitForFunction(() => window.release)
+  await boxes.last().press('Space')
+  assert.ok(!(await boxes.last().isChecked()))
+  await expectPreview('清单📝')
+  await page.evaluate(() => { window.slow = false; window.release() })
+  await row('第二篇.md').click()
+  await expectPreview('第二篇正文')
+  assert.deepEqual(await page.evaluate(() => window.writes.slice(-2)), [first, both])
+  await row('第一篇.md').click()
+  await expectPreview('清单📝')
+  assert.ok(await boxes.first().isChecked())
+  assert.ok(!(await boxes.last().isChecked()))
+
+  const edited = first.replace('[X]', '[x]')
+  await boxes.last().check()
+  await button('编辑').click()
+  await rich.waitFor()
+  await button('源码').click()
+  assert.equal(await source.inputValue(), edited)
+  await button('完成').click()
+  await expectPreview('清单📝')
+  assert.ok(await boxes.last().isChecked())
+
+  // A stale checkbox must not change a new task at the same source offset.
+  const external = edited.replaceAll('同名', '异名')
+  await page.evaluate((text) => { window.pauseRender = true; window.changes(text) }, external)
+  await page.waitForFunction(() => window.resumeRender)
+  await boxes.first().click()
+  assert.ok(await boxes.first().isChecked())
+  await page.evaluate(() => { window.pauseRender = false; window.resumeRender() })
+  await page.locator('.markdown-body li').filter({ hasText: '异名' }).first().waitFor()
+
+  await boxes.first().uncheck()
+  await page.evaluate(() => window.changes('磁盘上的新内容'))
+  await button('另存为…').click()
+  await expectPreview('磁盘上的新内容')
+  assert.equal(await page.evaluate(() => window.copy), external.replace('\n- [x]', '\n- [ ]'))
+  assert.equal(await page.evaluate(() => window.writes.at(-1)), edited)
+}
+
 async function checkFolderHint() {
   const folder = button('打开文件夹 手记')
   const label = folder.locator('.label')
@@ -178,6 +260,7 @@ try {
   await page.keyboard.press('Meta+s')
   assert.equal(await page.locator('.notice').count(), 0)
   assert.deepEqual(await page.evaluate(() => window.writes), [])
+  await checkReaderGallery()
   await page.evaluate(() => window.changes('原文'))
   await expectPreview('原文')
   assert.equal(await page.evaluate(() => window.projections), 0)
@@ -254,6 +337,9 @@ try {
   await row('第一篇.md').click()
   await expectPreview(revised)
   assert.deepEqual(await page.evaluate(() => window.writes), ['异步写入', '异步写入后继续输入', revised])
+  await checkReaderTasks()
+  await page.evaluate((text) => window.changes(text), revised)
+  await expectPreview(revised)
   await page.keyboard.press('d')
   await rich.getByText(revised, { exact: true }).waitFor()
   await button('源码').click()
@@ -276,7 +362,7 @@ try {
   await page.locator('.start').waitFor()
   assert.equal(await page.evaluate(() => window.unexpected), undefined)
   assert.deepEqual(errors, [])
-  console.log('100k tree jump, read-only preview, E to edit, Lake/source, conflict and deletion, save races, navigation and folder menus passed')
+  console.log('100k tree jump, reader tasks, E to edit, Lake/source, conflict and deletion, save races, navigation and folder menus passed')
 } finally {
   await browser.close()
 }

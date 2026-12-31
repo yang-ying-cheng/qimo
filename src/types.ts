@@ -47,9 +47,12 @@ export interface ImportProgress extends ImportCounts {
 }
 
 export interface ImportResult extends ImportCounts {
-  baseId: number
+  baseId: number | null
   focusId: number
   groups: number
+  skipped: { title: string; reason: string; unsupported: boolean }[]
+  missingImages: number
+  missingAttachments: number
   warnings: string[]
 }
 

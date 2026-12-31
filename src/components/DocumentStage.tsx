@@ -117,6 +117,7 @@ export default class DocumentStage extends React.PureComponent<Props, Cache> {
                 sidePanel={front ? this.props.sidePanel : undefined}
                 onTitle={onTitle}
                 onChanged={onChanged}
+                onTasksSaved={this.props.onTasksSaved}
                 onFail={onFail}
                 onPreview={onPreview}
               />

@@ -29,7 +29,7 @@ type Attributes<'a> = BTreeMap<&'a str, Cow<'a, str>>;
 enum Change {
     Unchanged,
     Attributes,
-    Attachment(String),
+    Replace(String),
 }
 
 fn attributes<'a>(tag: &'a BytesStart<'_>) -> Result<Attributes<'a>, String> {
@@ -124,7 +124,8 @@ fn card(
     }
     let Some(mut value) = data.and_then(|v| decode(v)) else {
         if file || image {
-            return Err("无法解析图片或附件卡片".into());
+            resource("", file.then_some("附件"))?;
+            return Ok(Change::Replace(String::new()));
         }
         return Ok(Change::Unchanged);
     };
@@ -132,21 +133,25 @@ fn card(
     if file {
         let src = nonempty(&value["src"])
             .or_else(|| nonempty(&value["url"]))
-            .ok_or("附件缺少地址")?;
+            .unwrap_or_default();
         let filename = nonempty(&value["name"])
             .or_else(|| nonempty(&value["fileName"]))
             .unwrap_or("附件");
         let target = resource(src, Some(filename))?;
         let (Some(target), Some(plain)) = (target, plain) else {
-            return Ok(Change::Attachment(String::new()));
+            return Ok(Change::Replace(String::new()));
         };
-        let anchor = format!(
-            r#"<a href="{}"><span>{}</span></a>"#,
-            escape(&target),
-            escape(filename)
-        );
+        let anchor = if target.is_empty() {
+            escape(filename).into_owned()
+        } else {
+            format!(
+                r#"<a href="{}"><span>{}</span></a>"#,
+                escape(&target),
+                escape(filename)
+            )
+        };
         plain.push_str(filename);
-        return Ok(Change::Attachment(
+        return Ok(Change::Replace(
             if attrs.get("type").is_some_and(|s| s == "block") {
                 format!("<p>{anchor}</p>")
             } else {
@@ -159,8 +164,12 @@ fn card(
     if image {
         let src = nonempty(&value["src"])
             .or_else(|| nonempty(&value["url"]))
-            .ok_or("图片卡片缺少地址")?;
-        if let Some(local) = resource(src, None)?.filter(|local| local != src) {
+            .unwrap_or_default();
+        let local = resource(src, None)?;
+        if src.is_empty() || local.as_deref() == Some("") {
+            return Ok(Change::Replace(String::new()));
+        }
+        if let Some(local) = local.filter(|local| local != src) {
             if value["url"] == src {
                 value["url"] = Value::String(local.clone());
             }
@@ -224,7 +233,7 @@ fn srcset(value: &str, resource: &mut Resource) -> Result<Option<String>, String
     // Keep each candidate's width or density descriptor with its new URL.
     let mut output = String::new();
     let mut rest = value;
-    let mut copied = 0;
+    let mut changed = false;
     while !rest.is_empty() {
         let candidate = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
         let end = candidate
@@ -234,21 +243,22 @@ fn srcset(value: &str, resource: &mut Resource) -> Result<Option<String>, String
         if src.is_empty() {
             break;
         }
-        if let Some(local) = resource(src, None)?.filter(|v| v != src) {
-            let start = value.len() - candidate.len();
-            output.push_str(&value[copied..start]);
-            output.push_str(&local);
-            copied = start + src.len();
-        }
         let tail = &candidate[src.len()..];
         let descriptor_end = tail.find(',').unwrap_or(tail.len());
+        let local = resource(src, None)?;
+        if let Some(url) = local.as_deref() {
+            changed |= url != src;
+            if !url.is_empty() {
+                if !output.is_empty() {
+                    output.push_str(", ");
+                }
+                output.push_str(url);
+                output.push_str(tail[..descriptor_end].trim_end());
+            }
+        }
         rest = &tail[descriptor_end..];
     }
-    if copied == 0 {
-        return Ok(None);
-    }
-    output.push_str(&value[copied..]);
-    Ok(Some(output))
+    Ok(changed.then_some(output))
 }
 
 fn html_tag(
@@ -265,13 +275,8 @@ fn html_tag(
     {
         return Ok(Change::Unchanged);
     }
-    if let (Some(text), Some(alt)) = (plain, attrs.get("alt")) {
-        if name == "img" && !alt.trim().is_empty() {
-            text.push_str(alt);
-        }
-    }
     let mut changed = false;
-    for (&key, value) in attrs {
+    for (&key, value) in attrs.iter_mut() {
         if value.trim().is_empty() {
             continue;
         }
@@ -295,6 +300,43 @@ fn html_tag(
         if let Some(target) = replacement.filter(|v| v != value.as_ref()) {
             *value = Cow::Owned(target);
             changed = true;
+        }
+    }
+    if changed && matches!(name, "img" | "source") {
+        attrs.retain(|key, value| {
+            !value.is_empty()
+                || !matches!(
+                    *key,
+                    "src"
+                        | "srcset"
+                        | "data-srcset"
+                        | "data-src"
+                        | "data-original"
+                        | "data-lake-src"
+                        | "data-original-src"
+                        | "data-origin-src"
+                )
+        });
+        if !attrs.contains_key("src") {
+            if let Some(src) = [
+                "data-src",
+                "data-original",
+                "data-lake-src",
+                "data-original-src",
+                "data-origin-src",
+            ]
+            .iter()
+            .find_map(|k| attrs.get(*k))
+            {
+                attrs.insert("src", src.clone());
+            } else if !attrs.contains_key("srcset") && !attrs.contains_key("data-srcset") {
+                return Ok(Change::Replace(String::new()));
+            }
+        }
+    }
+    if let (Some(text), Some(alt)) = (plain, attrs.get("alt")) {
+        if name == "img" && !alt.trim().is_empty() {
+            text.push_str(alt);
         }
     }
     Ok(if changed {
@@ -370,7 +412,6 @@ fn visit(
                             .map_err(|_| "文档标签未闭合")?;
                         continue;
                     }
-                    "a" if render.is_none() => continue,
                     "card" | "a" | "img" | "source" | "meta" => {}
                     _ => continue,
                 }
@@ -387,10 +428,10 @@ fn visit(
                 } else {
                     html_tag(name, &mut attrs, resource, link, plain)?
                 };
-                if matches!(change, Change::Attachment(_)) && !empty {
+                if name == "card" && matches!(change, Change::Replace(_)) && !empty {
                     reader
                         .read_to_end(tag.name())
-                        .map_err(|_| "附件卡片未闭合")?;
+                        .map_err(|_| "资源卡片未闭合")?;
                 }
                 let Some((output, text)) = &mut render else {
                     continue;
@@ -400,7 +441,7 @@ fn visit(
                 }
                 match change {
                     Change::Unchanged => continue,
-                    Change::Attachment(anchor) => {
+                    Change::Replace(anchor) => {
                         output.push_str(&lake[copied..start]);
                         output.push_str(&anchor);
                     }
@@ -579,13 +620,14 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_resources_and_propagates_failure() {
-        assert!(rewrite(
-            r#"<card name="image" value="data:%7B"/>"#,
-            |_, _| unreachable!(),
+    fn skips_invalid_media_cards_and_propagates_fatal_errors() {
+        let (lake, text) = rewrite(
+            r#"<p>前<card name="image" value="data:%7B"/>后<img src="missing"><img srcset="bad 1x, good 2x"/><card name="file" value='data:{"name":"附件.pdf"}'></card></p>"#,
+            |src, _| Ok(if src == "good" {"local".into()} else {String::new()}),
             |_| None
-        )
-        .is_err());
+        ).unwrap();
+        assert_eq!(lake, r#"<p>前后<img srcset="local 2x"/>附件.pdf</p>"#);
+        assert_eq!(text, "前后附件.pdf");
         assert_eq!(
             rewrite("<img src='a'>", |_, _| Err("中止".into()), |_| None),
             Err("中止".into())

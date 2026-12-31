@@ -19,6 +19,9 @@ function installImporter() {
     attachments: 1,
     reused: 3,
     bytes: 1500000,
+    skipped: [],
+    missingImages: 0,
+    missingAttachments: 0,
     warnings: ['保留了原始网页链接'],
   }
   const emptyResult = {
@@ -198,10 +201,26 @@ function installImporter() {
               deliver({ index: mode === 'success' ? index + 1 : index, end: true })
               if (mode === 'cancel') resolve(null)
               else if (mode === 'error') reject('压缩包已损坏，无法读取目录。')
-              else {
+              else if (mode === 'all-skipped') {
+                resolve({
+                  ...emptyResult, baseId: null,
+                  skipped: Array.from({ length: 121 }, (_, i) => ({
+                    title: '表格 ' + (i + 1), reason: '暂不支持独立表格', unsupported: true,
+                  })),
+                })
+              } else {
                 books.push({ id: result.baseId, name: result.name })
                 expandOnOpen = mode === 'success'
                 if (mode === 'large') resolve({ ...result, documents: 99992 })
+                else if (mode === 'partial') resolve({
+                  ...result,
+                  skipped: [
+                    { title: '菜单大全', reason: '暂不支持独立表格', unsupported: true },
+                    { title: '旅行日志', reason: '文档数据无法解析', unsupported: false },
+                  ],
+                  missingImages: 2, missingAttachments: 1,
+                  warnings: ['《第一天》图片未导入，无法取回资源（HTTP 404）'],
+                })
                 else resolve(mode === 'empty' ? emptyResult : result)
               }
               window.finish = undefined
@@ -367,6 +386,21 @@ try {
   assert.equal((await book.innerText()).trim(), '原知识库')
 
   await begin()
+  await finish('all-skipped')
+  await dialog.getByText('没有可导入的文档').waitFor()
+  await dialog.getByText('成功 0 篇文档').waitFor()
+  await dialog.getByText('失败 0 篇').waitFor()
+  await dialog.getByText('跳过 121 项').waitFor()
+  const entries = dialog.getByRole('region', { name: '未导入的条目' })
+  assert.equal(await entries.getByRole('listitem').count(), 20)
+  for (let i = 0; i < 6; i++) await entries.getByRole('button', { name: '下一页' }).click()
+  await entries.getByText('表格 121', { exact: true }).waitFor()
+  assert.equal(await entries.getByRole('listitem').count(), 1)
+  await dialog.getByRole('button', { name: '完成' }).click()
+  assert.equal((await calls()).filter((name) => name === 'load_workspace').length, 1)
+  assert.equal((await book.innerText()).trim(), '原知识库')
+
+  await begin()
   await page.evaluate(() => window.sendProgress(1))
   await dialog.getByText('照片1.jpg').waitFor()
   await page.evaluate(() => window.sendProgress(2))
@@ -441,6 +475,22 @@ try {
   await page.getByText('这个知识库还没有文档').waitFor()
   assert.equal((await calls()).filter((name) => name === 'import_lakebook').length, 1)
   assert.equal(await page.evaluate(() => window.focusId), null)
+
+  await page.goto(origin + '?empty')
+  await begin()
+  await finish('partial')
+  await dialog.getByText('导入完成').waitFor()
+  await dialog.getByText('成功 14 篇文档').waitFor()
+  await dialog.getByText('失败 1 篇').waitFor()
+  await dialog.getByText('跳过 1 项').waitFor()
+  await dialog.getByText('2 张图片、1 个附件未能导入，相关文档的正文已保留。').waitFor()
+  await entries.getByText('菜单大全', { exact: true }).waitFor()
+  await entries.getByText('暂不支持独立表格').waitFor()
+  await entries.getByText('旅行日志', { exact: true }).waitFor()
+  await dialog.locator('summary').click()
+  await dialog.getByText(/HTTP 404/).waitFor()
+  await dialog.getByRole('button', { name: '完成' }).click()
+  assert.equal(await page.evaluate(() => window.focusId), 3)
 
   // A large import only expands the current path and uses the usual child paging.
   await page.goto(origin + '?empty')

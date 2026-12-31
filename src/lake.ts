@@ -21,7 +21,7 @@ interface LakeNode {
   data?: string
   isConnected: boolean
   children?: LakeNode[]
-  attrs: { value: ImageValue; src?: string; href?: string }
+  attrs: { value: ImageValue; src?: string; href?: string; checked?: boolean }
 }
 
 interface LinkJob {

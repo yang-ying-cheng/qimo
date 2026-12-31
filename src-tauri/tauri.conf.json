@@ -1,6 +1,6 @@
 {
   "productName": "栖墨",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "identifier": "app.qimo.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",

@@ -44,6 +44,7 @@ export function createDocumentSession(notify: (message: unknown) => void, refres
   let writing: Promise<void> | undefined
   let debounce = 0
   let deadline = 0
+  let tasksUpdated = false
 
   function cancelTimers() {
     window.clearTimeout(debounce)
@@ -141,13 +142,23 @@ export function createDocumentSession(notify: (message: unknown) => void, refres
     return { body, published, hasDraft, title }
   }
 
+  function tasksSaved(id: number) {
+    if (!doc.reading || doc.active?.id !== id) return
+    // The viewer already reflects the checkmarks. Keep the original content
+    // paired with its cache tag and fetch the new body only on entering edit.
+    tasksUpdated = true
+    doc.active.updatedAt = Date.now()
+    indexDocument(id)
+    noteSaved({ id })
+  }
+
   async function edit() {
     if (!doc.active || !doc.reading) return
-    // An unchanged publication is already in memory. Only fetch a separate draft.
-    if (doc.hasDraft) {
+    if (doc.hasDraft || tasksUpdated) {
       const draft = await loadBody(doc.active.id, true)
       doc.draftTitle = draft.title
       doc.body = draft.body
+      tasksUpdated = false
     }
     doc.reading = false
   }
@@ -205,6 +216,7 @@ export function createDocumentSession(notify: (message: unknown) => void, refres
     if (superseded()) return
     if (reload || (editor.current && !editor.current.reusable())) doc.editorGroup++
     doc.body = data?.body ?? emptyBody
+    tasksUpdated = false
     doc.active = next
     if (next && data?.title !== undefined) next.title = data.title
     doc.published = data?.published ?? false
@@ -229,6 +241,7 @@ export function createDocumentSession(notify: (message: unknown) => void, refres
     cancelTimers()
     doc.editorGroup++
     doc.body = emptyBody
+    tasksUpdated = false
     doc.active = undefined
     doc.published = false
     doc.hasDraft = false
@@ -243,6 +256,7 @@ export function createDocumentSession(notify: (message: unknown) => void, refres
     dispose: cancelTimers,
     finishVisits: () => visits,
     changed,
+    tasksSaved,
     editTitle,
     edit,
     preview,

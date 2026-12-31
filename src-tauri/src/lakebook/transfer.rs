@@ -68,22 +68,27 @@ pub(super) fn stage(mut reader: impl Read, path: &Path, image: bool) -> DbResult
     sink.finish()
 }
 
-pub(super) fn validate(src: &str) -> DbResult<String> {
-    let url = tauri::Url::parse(src).map_err(|_| "资源地址格式无效")?;
-    if url.scheme() != "https"
-        || !matches!(url.host_str(), Some("cdn.nlark.com" | "cdn.yuque.com"))
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || !url.path().starts_with("/yuque/")
-    {
-        return Err("该资源不属于受支持的语雀图片或附件地址".into());
+// Images in either import format may come from a public web host. Attachments
+// have no image size limit, so only fetch them from known Yuque storage.
+pub(super) fn remote(src: &str, attachment: bool) -> Result<String, &'static str> {
+    let url = if src.starts_with("//") {
+        Url::parse(&format!("https:{src}"))
+    } else {
+        Url::parse(src)
+    };
+    let mut url = url.map_err(|_| "资源地址格式无效")?;
+    if !web_resource(&url, attachment) {
+        return Err(if attachment {
+            "不支持的附件地址"
+        } else {
+            "不支持的图片地址"
+        });
     }
+    url.set_fragment(None);
     Ok(url.into())
 }
 
-// Unlike Lakebook, Markdown can reference any web host. Resolve each hop
-// ourselves, then pin curl to a public address, including after a redirect.
+// Resolve each hop ourselves, then pin curl to a public address.
 fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(addr) => {
@@ -111,7 +116,14 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
-fn web_image(url: &Url) -> bool {
+fn web_resource(url: &Url, attachment: bool) -> bool {
+    if attachment
+        && !(url.scheme() == "https"
+            && matches!(url.host_str(), Some("cdn.nlark.com" | "cdn.yuque.com"))
+            && url.path().starts_with("/yuque/"))
+    {
+        return false;
+    }
     matches!(url.scheme(), "http" | "https")
         && url.host_str().is_some()
         && url.port().is_none()
@@ -120,11 +132,13 @@ fn web_image(url: &Url) -> bool {
 }
 
 #[cfg(test)]
+pub(super) static MOCK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(test)]
 pub(super) static MOCK_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 
-fn resolve(url: &Url) -> DbResult<SocketAddr> {
-    if !web_image(url) {
-        return Err("仅支持标准端口的 HTTP 或 HTTPS 图片".into());
+fn resolve(url: &Url, attachment: bool) -> DbResult<SocketAddr> {
+    if !web_resource(url, attachment) {
+        return Err("不支持该资源地址".into());
     }
     let host = url.host_str().unwrap().trim_matches(['[', ']']);
     let port = url.port_or_known_default().unwrap();
@@ -137,10 +151,10 @@ fn resolve(url: &Url) -> DbResult<SocketAddr> {
     }
     let mut addresses = (host, port)
         .to_socket_addrs()
-        .map_err(|_| "无法解析图片域名")?;
+        .map_err(|_| "无法解析资源域名")?;
     addresses
         .find(|addr| public(addr.ip()))
-        .ok_or_else(|| "不允许访问本机或内网图片".into())
+        .ok_or_else(|| "不允许访问本机或内网资源".into())
 }
 
 pub(super) fn download(
@@ -149,32 +163,27 @@ pub(super) fn download(
     path: &Path,
     image: bool,
     stopped: &AtomicBool,
-    folder: bool,
 ) -> DbResult<Content> {
     let mut url = Url::parse(url)?;
     for _ in 0..=5 {
         client.reset();
         client.url(url.as_str())?;
-        if folder {
-            let mut targets = List::new();
-            targets.append(&format!("::{}", resolve(&url)?))?;
-            client.proxy("")?;
-            client.connect_to(targets)?;
-            client.timeout(Duration::from_secs(30))?;
-        } else {
-            client.timeout(Duration::from_secs(180))?;
-        }
-        if let Some(content) = request(client, path, image, stopped, folder)? {
+        let mut targets = List::new();
+        targets.append(&format!("::{}", resolve(&url, !image)?))?;
+        client.proxy("")?;
+        client.connect_to(targets)?;
+        client.timeout(Duration::from_secs(if image { 30 } else { 180 }))?;
+        if let Some(content) = request(client, path, image, stopped)? {
             return Ok(content);
         }
-        let to = client.redirect_url()?.ok_or("图片重定向缺少地址")?;
-        let next = url.join(to).map_err(|_| "图片重定向地址无效")?;
+        let to = client.redirect_url()?.ok_or("资源重定向缺少地址")?;
+        let next = url.join(to).map_err(|_| "资源重定向地址无效")?;
         if url.scheme() == "https" && next.scheme() != "https" {
-            return Err("不安全的图片重定向".into());
+            return Err("不安全的资源重定向".into());
         }
         url = next;
     }
-    Err("图片重定向次数过多".into())
+    Err("资源重定向次数过多".into())
 }
 
 fn request(
@@ -182,7 +191,6 @@ fn request(
     path: &Path,
     image: bool,
     stopped: &AtomicBool,
-    folder: bool,
 ) -> DbResult<Option<Content>> {
     // Use the same libcurl user agent as the macOS command line client.
     client.useragent(&format!("curl/{}", curl::Version::get().version()))?;
@@ -222,7 +230,7 @@ fn request(
         if result.is_ok() && status == 200 {
             return sink.finish().map(Some);
         }
-        if folder && result.is_ok() && matches!(status, 301 | 302 | 303 | 307 | 308) {
+        if result.is_ok() && matches!(status, 301 | 302 | 303 | 307 | 308) {
             return Ok(None);
         }
         if let Err(err) = &result {

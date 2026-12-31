@@ -21,16 +21,16 @@ const OUTLINE: &str = "
   doc_id: '1'
 ";
 
-fn fixture(outline: &str, image: &str) -> DbResult<NamedTempFile> {
-    fn add(tar: &mut tar::Builder<&File>, path: &str, bytes: &[u8]) -> DbResult<()> {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(bytes.len() as u64);
-        header.set_mode(0o600);
-        header.set_cksum();
-        tar.append_data(&mut header, path, bytes)?;
-        Ok(())
-    }
+fn add(tar: &mut tar::Builder<&File>, path: &str, bytes: &[u8]) -> DbResult<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_size(bytes.len() as u64);
+    header.set_mode(0o600);
+    header.set_cksum();
+    tar.append_data(&mut header, path, bytes)?;
+    Ok(())
+}
 
+fn fixture(outline: &str, image: &str) -> DbResult<NamedTempFile> {
     let file = NamedTempFile::new()?;
     let mut tar = tar::Builder::new(file.as_file());
     let meta = json!({
@@ -110,7 +110,7 @@ fn imports_ordered_tree_draft_links_and_deduplicated_blobs() -> DbResult<()> {
     let initial = |focus| -> DbResult<serde_json::Value> {
         Ok(serde_json::to_value(crate::store::workspace(
             &conn,
-            Some(result.base_id),
+            result.base_id,
             focus,
         )?)?)
     };
@@ -159,24 +159,208 @@ fn imports_ordered_tree_draft_links_and_deduplicated_blobs() -> DbResult<()> {
     Ok(())
 }
 
+fn import(db: &mut Connection, file: &NamedTempFile) -> DbResult<Imported> {
+    let tmp = tempfile::tempdir()?;
+    let cache = ImageCache::open(&tmp.path().join("preview.db"));
+    Plan::prepare(file.path(), &|_| {})?.run(db, &cache, &|_| {}, || Ok(()))
+}
+
 #[test]
-fn missing_media_untrusted_sources_and_invalid_parents_stop_before_writing() -> DbResult<()> {
-    let broken = OUTLINE.replace("parent_uuid: g", "parent_uuid: unknown");
-    for (outline, src, reason) in [
-        (broken.as_str(), "assets/photo.png", "目录父节点"),
-        (OUTLINE, "file:///etc/hosts", "缺少资源"),
-        (
-            OUTLINE,
-            "https://cdn.nlark.com.example.invalid/yuque/a.png",
-            "不属于受支持",
-        ),
+fn invalid_directory_stops_but_missing_images_do_not() -> DbResult<()> {
+    let broken = fixture(
+        &OUTLINE.replace("parent_uuid: g", "parent_uuid: unknown"),
+        "a",
+    )?;
+    assert!(Plan::prepare(broken.path(), &|_| {})
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("目录父节点"));
+    let mut db = Connection::open_in_memory()?;
+    crate::store::initialize(&mut db)?;
+    for src in [
+        "file:///etc/hosts",
+        "assets/missing.png",
+        "data:image/png;base64,?!",
+        "assets/demo.txt",
+        "http://127.0.0.1/private",
+        "https://user:secret@example.invalid/image",
     ] {
-        let input = fixture(outline, src)?;
-        let err = Plan::prepare(input.path(), &|_| {})
-            .err()
-            .ok_or("expected invalid file")?;
-        assert!(err.to_string().contains(reason), "{err}");
+        let result = import(&mut db, &fixture(OUTLINE, src)?)?;
+        assert_eq!(
+            (
+                result.documents,
+                result.images,
+                result.missing_images,
+                result.attachments
+            ),
+            (2, 0, 1, 1),
+            "{src}"
+        );
+        assert!(result.skipped.is_empty());
+        assert_eq!(result.warnings.len(), 1);
+        if src.starts_with("data:") {
+            assert!(result.warnings[0].contains("内嵌资源编码损坏"));
+        }
+        let body: String = db.query_row(
+            "SELECT content_lake FROM document_body WHERE document_id=?",
+            [result.focus_id],
+            |r| r.get(0),
+        )?;
+        assert!(body.contains("导入关键词") && !body.contains("<img"));
+        assert!(!body.contains(src) && !result.warnings[0].contains("secret"));
     }
+    Ok(())
+}
+
+fn mixed_archive(include_valid: bool) -> DbResult<NamedTempFile> {
+    let file = NamedTempFile::new()?;
+    let mut tar = tar::Builder::new(file.as_file());
+    let mut toc = String::from(
+        "
+- type: TITLE
+  title: 笔记
+  uuid: g
+- type: DOC
+  title: 菜单大全
+  uuid: t
+  parent_uuid: g
+  level: 1
+  doc_id: '1'
+",
+    );
+    if include_valid {
+        toc.push_str(
+            "
+- type: DOC
+  title: 正常子文档
+  parent_uuid: t
+  level: 2
+  uuid: n
+  url: good
+",
+        );
+    }
+    toc.push_str(
+        "
+- type: SHEET
+  title: 商品表
+  uuid: u
+  url: other
+- type: DOC
+  title: 缺文件
+  uuid: f
+  url: lost
+- type: DOC
+  title: 解析错误
+  uuid: b
+  url: broken
+- type: DOC
+  title: 坏标签
+  uuid: z
+  url: markup
+- type: DOC
+  title: 无正文
+  uuid: c
+  url: legacy
+",
+    );
+    let meta = json!({"book":{"name":"混合导入","path":"https://www.yuque.com/x/y","tocYml":toc},
+        "docs":[{"id":1,"slug":"sheet","title":"菜单大全","type":"Sheet"}]});
+    add(
+        &mut tar,
+        "$meta.json",
+        json!({"meta":meta.to_string()}).to_string().as_bytes(),
+    )?;
+    add(&mut tar, "broken.json", b"{bad json")?;
+    add(&mut tar, "markup.json",json!({"doc":{"slug":"markup","body_asl":"<img src='https://example.invalid/never.png'><script>bad"}}).to_string().as_bytes())?;
+    add(
+        &mut tar,
+        "legacy.json",
+        json!({"doc":{"slug":"legacy","body":"other"}})
+            .to_string()
+            .as_bytes(),
+    )?;
+    let lake = r#"<table><tr><td>单元格</td></tr></table><p>前<card name="image" value='data:{"src":"gone.png"}'></card>后<card name="file" value='data:{"src":"gone.pdf","name":"附件.pdf"}'></card><a href="sheet">表格</a></p>"#;
+    add(
+        &mut tar,
+        "good.json",
+        json!({"doc":{"slug":"good","body_asl":lake}})
+            .to_string()
+            .as_bytes(),
+    )?;
+    tar.finish()?;
+    drop(tar);
+    Ok(file)
+}
+
+#[test]
+fn skipped_entries_preserve_valid_children_and_do_not_leave_empty_books() -> DbResult<()> {
+    let mut db = Connection::open_in_memory()?;
+    crate::store::initialize(&mut db)?;
+    for valid in [false, true] {
+        let file = mixed_archive(valid)?;
+        let plan = Plan::prepare(file.path(), &|_| {})?;
+        assert!(!plan.media.has_remote());
+        let result = import(&mut db, &file)?;
+        assert_eq!(result.base_id.is_some(), valid);
+        assert_eq!(result.documents, usize::from(valid));
+        assert_eq!(result.groups, usize::from(valid));
+        assert_eq!(
+            result
+                .skipped
+                .iter()
+                .map(|s| s.title.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "菜单大全",
+                "商品表",
+                "缺文件",
+                "解析错误",
+                "坏标签",
+                "无正文"
+            ]
+        );
+        assert!(result.skipped[0].reason.contains("表格"));
+        assert_eq!(result.skipped.iter().filter(|s| s.unsupported).count(), 3);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM knowledge_base", [], |r| r
+                .get::<_, usize>(0))?,
+            usize::from(valid)
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM document", [], |r| r
+                .get::<_, usize>(0))?,
+            result.documents + result.groups
+        );
+        if valid {
+            assert_eq!((result.missing_images, result.missing_attachments), (1, 1));
+            let body: String = db.query_row(
+                "SELECT content_lake FROM document_body b JOIN document d ON b.document_id=d.id
+                 JOIN document p ON d.parent_id=p.id WHERE d.id=? AND p.title='笔记'",
+                [result.focus_id],
+                |r| r.get(0),
+            )?;
+            assert!(body.contains("<td>单元格</td>") && body.contains("前后附件.pdf"));
+            assert!(!body.contains("qimo.invalid") && !body.contains("<card"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn late_failure_cannot_leave_a_dangling_forward_link() -> DbResult<()> {
+    let mut db = Connection::open_in_memory()?;
+    crate::store::initialize(&mut db)?;
+    let file = fixture(OUTLINE, "assets/photo.png")?;
+    let mut plan = Plan::prepare(file.path(), &|_| {})?;
+    plan.book.entries.remove("first.json");
+    let tmp = tempfile::tempdir()?;
+    let cache = ImageCache::open(&tmp.path().join("preview.db"));
+    let result = plan.run(&mut db, &cache, &|_| {}, || Ok(()))?;
+    assert_eq!((result.documents, result.skipped.len()), (1, 1));
+    let body: String = db.query_row("SELECT content_lake FROM document_body", [], |r| r.get(0))?;
+    assert!(body.contains("跳转") && !body.contains("qimo.invalid/documents"));
     Ok(())
 }
 
@@ -246,4 +430,66 @@ fn import_sample() -> DbResult<()> {
         memory("reopened");
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires permission to listen on the loopback interface"]
+fn lakebook_web_download_keeps_reachable_external_images_after_failures() -> DbResult<()> {
+    let _guard = transfer::MOCK_LOCK.lock().unwrap();
+    let server = markdown::tests::image_server(4)?;
+    let mut db = Connection::open_in_memory()?;
+    crate::store::initialize(&mut db)?;
+    let src = r#"http://image.qimo.invalid/missing"><img src="http://image.qimo.invalid/bad"><img src="http://image.qimo.invalid/start?s=a%2Fb&amp;v=2"#;
+    let result = import(&mut db, &fixture(OUTLINE, src)?)?;
+    assert_eq!(
+        server.join().unwrap()?,
+        ["/bad", "/image", "/missing", "/start?s=a%2Fb&v=2"]
+    );
+    assert_eq!(
+        (
+            result.documents,
+            result.images,
+            result.attachments,
+            result.missing_images
+        ),
+        (2, 1, 1, 2)
+    );
+    assert!(result.warnings.iter().any(|s| s.contains("404")));
+    assert!(result.warnings.iter().any(|s| s.contains("内网")));
+    let body: String = db.query_row(
+        "SELECT content_lake FROM document_body WHERE document_id=?",
+        [result.focus_id],
+        |r| r.get(0),
+    )?;
+    assert_eq!(body.matches("qimo://localhost/images/").count(), 2);
+    assert!(body.contains("导入关键词") && !body.contains("image.qimo.invalid"));
+    let data: Vec<u8> = db.query_row("SELECT data FROM image", [], |r| r.get(0))?;
+    assert_eq!(
+        data,
+        include_bytes!("../../../tests/fixtures/note-512.png").as_slice()
+    );
+    Ok(())
+}
+
+#[test]
+fn lakebook_accepts_public_image_urls_without_a_yuque_prefix() {
+    for (src, expected) in [
+        (
+            "//photos.example.org/file.png",
+            "https://photos.example.org/file.png",
+        ),
+        (
+            "http://img.example.com/a?token=1#preview",
+            "http://img.example.com/a?token=1",
+        ),
+        (
+            "https://cdn.nlark.com/yuque/a.png",
+            "https://cdn.nlark.com/yuque/a.png",
+        ),
+    ] {
+        assert_eq!(transfer::remote(src, false).unwrap(), expected);
+    }
+    assert!(transfer::remote("file:///etc/hosts", false).is_err());
+    assert!(transfer::remote("https://user:secret@example.org/file.png", false).is_err());
+    assert!(transfer::remote("https://files.example.org/file.pdf", true).is_err());
 }

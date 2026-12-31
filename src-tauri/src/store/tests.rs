@@ -207,6 +207,107 @@ fn draft_update_preserves_the_published_snapshot_until_commit() -> DbResult<()> 
 }
 
 #[test]
+fn reading_tasks_patch_only_the_matching_rows_in_publication_and_draft() -> DbResult<()> {
+    let mut conn = fixture()?;
+    let id = tree::create(&conn, 1, None)?;
+    let first = r#"<li id="a" class="lake-list-node lake-list-task"><card type="inline" name="checkbox" value="data:false"></card><span>同名</span></li>"#;
+    let second = r#"<li id="other" data-lake-id="b" class="lake-list-task"><card value='data:false' name='checkbox'/><span>同名</span></li>"#;
+    let media =
+        r#"<img src="qimo://localhost/images/1"><card name="file" value="data:false"></card>"#;
+    let published = format!("<ul>{first}{second}</ul>{media}");
+    let draft = format!("<p>未发布</p><ul>{second}{first}</ul>");
+    insert_imported_body(&conn, id, &published, "[ ] 同名\n[ ] 同名")?;
+    publication::save_draft(
+        &mut conn,
+        id,
+        "新标题",
+        &draft,
+        "未发布\n[ ] 同名\n[ ] 同名",
+    )?;
+    let toggle = |checked| tasks::Task {
+        id: "b".into(),
+        index: 1,
+        checked,
+    };
+
+    let before = load_body(&conn, id, None, false)?;
+    tasks::save(&mut conn, id, &[toggle(true)])?;
+    let after = load_body(&conn, id, before.tag, false)?;
+    assert!(after.has_draft && after.published);
+    assert_eq!(after.title, before.title);
+    assert_eq!(
+        after.content,
+        Some(published.replace("'data:false'", "'data:true'"))
+    );
+    let private = load_body(&conn, id, None, true)?;
+    assert_eq!(private.title, "新标题");
+    assert_eq!(
+        private.content,
+        Some(draft.replace("'data:false'", "'data:true'"))
+    );
+    assert_eq!(search::search(&conn, "[X] 同名", 0)?.len(), 1);
+    assert!(search::search(&conn, "未发布", 0)?.is_empty());
+
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER fail_task BEFORE UPDATE ON document_draft
+        BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+    )?;
+    assert!(tasks::save(&mut conn, id, &[toggle(false)]).is_err());
+    assert_eq!(load_body(&conn, id, None, false)?.content, after.content);
+    conn.execute_batch("DROP TRIGGER fail_task")?;
+    tasks::save(&mut conn, id, &[toggle(false)])?;
+    assert_eq!(load_body(&conn, id, None, false)?.content, Some(published));
+    publication::publish(&mut conn, id)?;
+    assert_eq!(load_body(&conn, id, None, false)?.content, Some(draft));
+    Ok(())
+}
+
+#[test]
+fn reading_tasks_support_legacy_lists_and_reject_stale_batches() -> DbResult<()> {
+    let scratch = Scratch::new("reading-tasks")?;
+    let path = scratch.0.join("library.db");
+    let mut conn = Connection::open(&path)?;
+    initialize(&mut conn)?;
+    let base = insert_book(&conn, "清单")?;
+    let id = tree::create(&conn, base, None)?;
+    let lake = r#"<ul><li>普通</li><li class="lake-list-task"><card name="checkbox" value="false"/>待办</li><li class="lake-list-task" id="b"><card name="checkbox" value="true"/>完成</li></ul>"#;
+    insert_imported_body(&conn, id, lake, "普通\n待办\n完成")?;
+    let mut batch = [
+        tasks::Task {
+            id: "generated".into(),
+            index: 0,
+            checked: true,
+        },
+        tasks::Task {
+            id: "stale".into(),
+            index: 1,
+            checked: false,
+        },
+    ];
+    assert!(tasks::save(&mut conn, id, &batch).is_err());
+    assert_eq!(
+        load_body(&conn, id, None, false)?.content.as_deref(),
+        Some(lake)
+    );
+
+    batch[1].id = "b".into();
+    tasks::save(&mut conn, id, &batch)?;
+    drop(conn);
+    let mut conn = Connection::open(&path)?;
+    initialize(&mut conn)?;
+    let body = load_body(&conn, id, None, false)?;
+    assert!(!body.has_draft);
+    assert_eq!(
+        body.content,
+        Some(lake.replace("true", "false").replacen("false", "true", 1))
+    );
+    assert_eq!(version(&conn)?, 2);
+    tree::trash(&conn, id)?;
+    assert!(tasks::save(&mut conn, id, &batch).is_err());
+    Ok(())
+}
+
+#[test]
 fn shared_body_tag_still_returns_the_requested_versions_title() -> DbResult<()> {
     let mut conn = fixture()?;
     conn.execute_batch(crate::attachments::SCHEMA)?;

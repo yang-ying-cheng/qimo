@@ -9,6 +9,11 @@ export interface ImageView {
   crop?: Crop
 }
 
+export interface ImageGallery {
+  images: ImageView[]
+  index: number
+}
+
 export interface ImageValue extends ImageView {
   style?: 'none' | 'stroke' | 'shadow'
   link?: string

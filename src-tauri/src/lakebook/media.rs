@@ -1,7 +1,8 @@
 use super::{
     archive::{Archive, Node},
+    content,
     transfer::{self, Content},
-    Progress, Report,
+    Imported, Progress, Report,
 };
 use crate::{attachments, images, store::DbResult};
 use base64::engine::general_purpose::STANDARD;
@@ -36,14 +37,40 @@ fn inline(src: &str, path: &Path, image: bool) -> DbResult<Content> {
         return Err("内嵌资源格式不支持".into());
     }
     let reader = base64::read::DecoderReader::new(body.as_bytes(), &STANDARD);
-    transfer::stage(reader, path, image)
+    match transfer::stage(reader, path, image) {
+        Err(err)
+            if err
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::InvalidData) =>
+        {
+            Err("内嵌资源编码损坏".into())
+        }
+        result => result,
+    }
 }
 
 enum Data {
     Remote(String),
     Staged(Content),
     Existing(Content),
-    Missing,
+    Missing(String),
+}
+
+fn storage_full(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull)
+}
+
+fn staged(result: DbResult<Content>, path: &Path) -> DbResult<Data> {
+    match result {
+        Ok(content) => Ok(Data::Staged(content)),
+        Err(err) if storage_full(err.as_ref()) => Err(err),
+        Err(err) => {
+            let _ = fs::remove_file(path);
+            Ok(Data::Missing(err.to_string()))
+        }
+    }
 }
 
 struct Asset {
@@ -99,7 +126,7 @@ pub(super) struct Media {
     dir: TempDir,
     index: HashMap<Key, usize>,
     assets: Vec<Asset>,
-    warnings: Option<Warnings>,
+    warnings: Warnings,
 }
 
 impl Media {
@@ -108,38 +135,52 @@ impl Media {
             dir: tempfile::Builder::new().prefix("qimo-import-").tempdir()?,
             index: HashMap::new(),
             assets: Vec::new(),
-            warnings: None,
-        })
-    }
-
-    pub fn folder() -> DbResult<Self> {
-        Ok(Self {
-            warnings: Some(Warnings::default()),
-            ..Self::new()?
+            warnings: Warnings::default(),
         })
     }
 
     pub fn warn(&mut self, title: &str, message: impl std::fmt::Display) {
-        if let Some(warnings) = &mut self.warnings {
-            warnings.add(title, message);
-        }
+        self.warnings.add(title, message);
     }
 
-    pub fn take_warnings(&mut self) -> Vec<String> {
-        let mut warnings = self.warnings.take().unwrap_or_default();
+    pub fn finish_report(&mut self, nodes: &[Node], result: &mut Imported) {
+        let mut warnings = std::mem::take(&mut self.warnings);
+        for asset in &self.assets {
+            if let Data::Missing(reason) = &asset.data {
+                let title = &nodes[asset.document].title;
+                if let Some(name) = &asset.name {
+                    result.missing_attachments += 1;
+                    warnings.add(title, format!("附件「{name}」未导入，{reason}"));
+                } else {
+                    result.missing_images += 1;
+                    warnings.add(title, format!("图片未导入，{reason}"));
+                }
+            }
+        }
         if warnings.extra > 0 {
             warnings
                 .items
-                .push(format!("另有 {} 条提示未列出", warnings.extra));
+                .push(format!("另有 {} 条资源提示未列出", warnings.extra));
         }
-        warnings.items
+        result.warnings = warnings.items;
+    }
+
+    fn stage_file(&self, path: &Path, src: &str, root: &Path, image: bool) -> DbResult<Content> {
+        if src.starts_with("data:") {
+            return inline(src, path, image);
+        }
+        let file = crate::folders::open_file(&root.join(src))
+            .map_err(|_| format!("无法读取文件夹内资源「{src}」"))?;
+        if image && file.metadata()?.len() > images::MAX_SOURCE as u64 {
+            return Err("图片大于 256 MiB".into());
+        }
+        transfer::stage(file, path, image)
     }
 
     pub fn collect_file(
         &mut self,
         root: &Path,
         document: usize,
-        title: &str,
         src: &str,
         name: Option<&str>,
     ) -> DbResult<()> {
@@ -150,35 +191,8 @@ impl Media {
         let path = self.dir.path().join(self.assets.len().to_string());
         let data = if src.starts_with("http://") || src.starts_with("https://") {
             Data::Remote(src.to_owned())
-        } else if src.starts_with("data:") {
-            match inline(src, &path, true) {
-                Ok(content) => Data::Staged(content),
-                Err(err)
-                    if err
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull) =>
-                {
-                    return Err(err)
-                }
-                Err(_) => {
-                    self.warn(title, "内嵌图片损坏，无法导入");
-                    Data::Missing
-                }
-            }
         } else {
-            match crate::folders::open_file(&root.join(src)) {
-                Ok(file)
-                    if name.is_none() && file.metadata()?.len() > images::MAX_SOURCE as u64 =>
-                {
-                    self.warn(title, format!("图片「{src}」大于 256 MiB，无法导入"));
-                    Data::Missing
-                }
-                Ok(file) => Data::Staged(transfer::stage(file, &path, name.is_none())?),
-                Err(_) => {
-                    self.warn(title, format!("无法读取文件夹内资源「{src}」"));
-                    Data::Missing
-                }
-            }
+            staged(self.stage_file(&path, src, root, name.is_none()), &path)?
         };
         self.index.insert(key, self.assets.len());
         self.assets.push(Asset {
@@ -191,7 +205,37 @@ impl Media {
         Ok(())
     }
 
-    pub fn collect(
+    pub fn scan_document(&mut self, book: &mut Archive, index: usize, lake: &str) -> DbResult<()> {
+        let start = self.assets.len();
+        let digest = std::cell::OnceCell::new();
+        let mut failure = None;
+        let scan = content::scan(lake, |src, name| {
+            self.collect(book, index, src, name, || {
+                *digest.get_or_init(|| Sha256::digest(lake.as_bytes()).into())
+            })
+            .map_err(|err| {
+                failure = Some(err);
+                "无法暂存资源".to_owned()
+            })
+        });
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        // A bad tag after a valid card must not schedule downloads or import
+        // blobs whose only reference is the discarded document.
+        if scan.is_err() && self.assets.len() > start {
+            for i in start..self.assets.len() {
+                if matches!(self.assets[i].data, Data::Staged(_)) {
+                    fs::remove_file(self.dir.path().join(i.to_string()))?;
+                }
+            }
+            self.assets.truncate(start);
+            self.index.retain(|_, i| *i < start);
+        }
+        scan.map_err(Into::into)
+    }
+
+    fn collect(
         &mut self,
         archive: &mut Archive,
         document: usize,
@@ -205,7 +249,12 @@ impl Media {
         }
         let path = self.dir.path().join(self.assets.len().to_string());
         let mut source = None;
-        let data = if src.starts_with("https://") {
+        let src = src.trim();
+        let web = src.starts_with("//")
+            || src.split_once(':').is_some_and(|(scheme, _)| {
+                scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+            });
+        let data = if web {
             // Bind the mapping to an unchanged referring document, URL and media kind.
             source = Some(
                 Sha256::new()
@@ -215,21 +264,32 @@ impl Media {
                     .finalize()
                     .into(),
             );
-            Data::Remote(transfer::validate(src)?)
+            match transfer::remote(src, name.is_some()) {
+                Ok(url) => Data::Remote(url),
+                Err(reason) => Data::Missing(reason.into()),
+            }
         } else if src.starts_with("data:") {
-            Data::Staged(inline(src, &path, name.is_none())?)
+            staged(inline(src, &path, name.is_none()), &path)?
+        } else if src.is_empty() {
+            Data::Missing("卡片损坏或缺少地址".into())
         } else {
             // Resolve archive members only. A path in a document cannot open a local file.
-            let member = percent_decode_str(src.trim_start_matches("./")).decode_utf8()?;
-            let entry = archive
-                .entries
-                .get(member.as_ref())
-                .ok_or("导出包内缺少资源文件")?;
-            Data::Staged(transfer::stage(
-                entry.read(&mut archive.file)?,
-                &path,
-                name.is_none(),
-            )?)
+            let member = src
+                .split(['?', '#'])
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches("./");
+            let entry = percent_decode_str(member)
+                .decode_utf8()
+                .ok()
+                .and_then(|member| archive.entries.get(member.as_ref()));
+            match entry {
+                Some(entry) => staged(
+                    transfer::stage(entry.read(&mut archive.file)?, &path, name.is_none()),
+                    &path,
+                )?,
+                None => Data::Missing("导出包内缺少资源文件".into()),
+            }
         };
         self.index.insert(key, self.assets.len());
         self.assets.push(Asset {
@@ -336,7 +396,7 @@ impl Media {
                 progress.reused += 1;
             }
             match &mut asset.data {
-                Data::Missing => progress.advance(&nodes[asset.document].title, report),
+                Data::Missing(_) => progress.advance(&nodes[asset.document].title, report),
                 Data::Remote(url) => pending.push((i, std::mem::take(url), asset.name.is_none())),
                 Data::Staged(content) | Data::Existing(content) => {
                     progress.resource(
@@ -354,7 +414,6 @@ impl Media {
         let next = AtomicUsize::new(0);
         let stopped = AtomicBool::new(false);
         let dir = self.dir.path();
-        let folder = self.warnings.is_some();
         thread::scope(|scope| -> DbResult<()> {
             let (tx, rx) = mpsc::sync_channel(WORKERS);
             for _ in 0..pending.len().min(WORKERS) {
@@ -374,11 +433,9 @@ impl Media {
                             &dir.join(i.to_string()),
                             *image,
                             stopped,
-                            folder,
                         )
-                        .map_err(|e| e.to_string());
-                        let failed = !folder && result.is_err();
-                        if tx.send((*i, result)).is_err() || failed {
+                        .map_err(|e| (storage_full(e.as_ref()), e.to_string()));
+                        if tx.send((*i, result)).is_err() {
                             stopped.store(true, Ordering::Relaxed);
                             break;
                         }
@@ -391,14 +448,13 @@ impl Media {
                 let title = &nodes[asset.document].title;
                 let content = match result {
                     Ok(content) => content,
-                    Err(err) => {
-                        let Some(warnings) = &mut self.warnings else {
-                            return Err(
-                                format!("《{title}》的第 {} 号资源获取失败。{err}", i + 1).into()
-                            );
-                        };
-                        warnings.add(title, format!("网络图片未能导入，{err}"));
-                        asset.data = Data::Missing;
+                    Err((true, _)) => {
+                        stopped.store(true, Ordering::Relaxed);
+                        return Err("磁盘空间不足，无法暂存导入资源".into());
+                    }
+                    Err((false, err)) => {
+                        let _ = fs::remove_file(dir.join(i.to_string()));
+                        asset.data = Data::Missing(err);
                         progress.advance(title, report);
                         continue;
                     }
@@ -425,7 +481,7 @@ impl Media {
             let title = &nodes[asset.document].title;
             asset.local = match asset.data {
                 Data::Remote(_) => return Err("尚未完成资源下载".into()),
-                Data::Missing => String::new(),
+                Data::Missing(_) => String::new(),
                 Data::Existing(content) => asset
                     .existing(db, content)?
                     .ok_or("本地资料库已变更，请重新导入")?,
@@ -438,14 +494,9 @@ impl Media {
                         match images::import_original(db, &path, content.digest, content.size) {
                             Ok(id) => format!("qimo://localhost/images/{id}"),
                             Err(err)
-                                if self.warnings.is_some()
-                                    && !err.is::<rusqlite::Error>()
-                                    && !err.is::<std::io::Error>() =>
+                                if !err.is::<rusqlite::Error>() && !err.is::<std::io::Error>() =>
                             {
-                                self.warnings
-                                    .as_mut()
-                                    .unwrap()
-                                    .add(title, format!("图片未能导入，{err}"));
+                                asset.data = Data::Missing(err.to_string());
                                 progress.images -= 1;
                                 progress.bytes -= content.size;
                                 String::new()

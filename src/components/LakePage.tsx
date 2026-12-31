@@ -3,15 +3,17 @@ import BlockControls from './BlockControls'
 import ImageTools, { type ImageToolsHandle } from './ImageTools'
 import type { BlockHost } from './useBlockHandle'
 import { MAX_CACHED_CHARS, mountLake, readHeadings, type Heading } from '../lake'
-import { folderImage, localImage, type FailedImage, type ImageFolder, type ImageValue, type ImageView } from '../lakeImages'
+import { folderImage, localImage, type FailedImage, type ImageFolder, type ImageGallery, type ImageValue, type ImageView } from '../lakeImages'
 import type { OpenMode } from '../note'
 import { headingSlug, visitPage } from '../pageLinks'
+import { readingTasks } from '../lakeTasks'
 
 export interface PageEvents {
   onTitle(title: string): void
   onChanged(): void
+  onTasksSaved?(id: number): void
   onFail(message: string): void
-  onPreview(image: ImageView): void
+  onPreview(gallery: ImageGallery): void
 }
 
 interface Props extends PageEvents {
@@ -49,6 +51,7 @@ export default class LakePage extends React.PureComponent<Props, State> {
   private titleField = createRef<HTMLInputElement>()
   private imageTools = createRef<ImageToolsHandle>()
   private mounted?: ReturnType<typeof mountLake>
+  private tasks?: ReturnType<typeof readingTasks>
   private scrolled = false
   private resetting = false
   private edited = false
@@ -92,6 +95,7 @@ export default class LakePage extends React.PureComponent<Props, State> {
 
   componentWillUnmount() {
     this.cancelTracking()
+    this.tasks?.dispose()
     this.mounted?.destroy()
     this.mounted = undefined
   }
@@ -117,10 +121,16 @@ export default class LakePage extends React.PureComponent<Props, State> {
       this.props.onReady?.(this.mounted.serialize().content)
       instance.on('previewImgs', (images, index) => {
         if (!this.props.front || !root.isConnected) return
-        const src = images[index]?.src
-        if (src && (localImage.test(src) || folderImage.test(src))) this.preview({ src })
+        const selected = images[index]
+        const allowed = this.props.folder ? folderImage : localImage
+        if (!selected || !allowed.test(selected.src)) return
+        if (!reading) return this.preview(selected)
+        const local = images.filter(({ src }) => allowed.test(src))
+        this.props.onPreview({ images: local, index: local.indexOf(selected) })
       })
-      if (!reading) {
+      if (reading && this.props.onTasksSaved) {
+        this.tasks = readingTasks(root, instance, this.props.pageId, this.props.onTasksSaved, this.fail)
+      } else if (!reading) {
         this.setState({ blockHost: { editor: instance, root, scroller } })
         instance.on('contentchange', this.contentChanged)
         if (!content) this.focusBody()
@@ -165,7 +175,7 @@ export default class LakePage extends React.PureComponent<Props, State> {
       this.highlighted = undefined
       return
     }
-    // The preview model is immutable. Reusing its headings avoids a document
+    // The preview headings are immutable. Reusing them avoids a document
     // traversal each time the user comes back from Info or More.
     if (this.previewOutlineReady) return this.trackScroll()
     const headings = readHeadings(this.mounted.instance)
@@ -285,7 +295,23 @@ export default class LakePage extends React.PureComponent<Props, State> {
 
   private preview = (image: ImageView) => {
     this.closeTools()
-    if (this.props.front) this.props.onPreview(image)
+    if (this.props.front) this.props.onPreview({ images: [image], index: 0 })
+  }
+
+  private previewDocument(cardId: string) {
+    // The viewer mounts cards lazily. Use the full model and match the
+    // occurrence by ID, since the same original can have different crops.
+    const model = this.mounted!.instance.kernel.model.document
+    const images: ImageView[] = []
+    let index = -1
+    for (const node of model.getNodesByName('image')) {
+      const value = node.attrs.value
+      if (!node.isConnected || value?.status !== 'done' || !localImage.test(value.src)) continue
+      if (node.id === cardId) index = images.length
+      const { src, rotation, crop } = value
+      images.push({ src, rotation, crop })
+    }
+    if (index >= 0) this.props.onPreview({ images, index })
   }
 
   private selectImage = (event: React.MouseEvent) => {
@@ -319,6 +345,7 @@ export default class LakePage extends React.PureComponent<Props, State> {
       if (!value) return
       event.preventDefault()
       event.stopPropagation()
+      if (props.reading) return this.previewDocument(card.id)
       this.preview({ src: value.src, rotation: value.rotation, crop: value.crop })
       return
     }
@@ -365,6 +392,7 @@ export default class LakePage extends React.PureComponent<Props, State> {
 
   pendingInput(drain?: boolean) {
     if (drain) this.imageTools.current?.finishEdit()
+    if (this.tasks) return this.tasks.pendingInput()
     return this.mounted?.pendingInput?.(drain)
   }
 
